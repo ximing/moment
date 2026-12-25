@@ -162,6 +162,44 @@ describe('DashScopeMultimodalProvider.embed（spec §4.1；nock 钉 JSON）', ()
     });
   });
 
+  it('网关纯文本打 /v1/embeddings，并接受 data[].embedding', async () => {
+    let captured: unknown;
+    nock('https://llm-api.aimo.plus')
+      .post('/v1/embeddings', (body) => {
+        captured = body;
+        return true;
+      })
+      .matchHeader('Authorization', 'Bearer sk-test')
+      .reply(200, { data: [{ index: 0, embedding: VEC }], usage: { prompt_tokens: 3 } });
+
+    const out = await new DashScopeMultimodalProvider({
+      ...opts,
+      baseUrl: 'https://llm-api.aimo.plus/v1/',
+    }).embed({ text: '外婆家' });
+    expect(out).toEqual(VEC);
+    expect(captured).toEqual({
+      model: 'qwen3-vl-embedding',
+      input: ['外婆家'],
+      dimensions: DIM,
+    });
+  });
+
+  it('网关遇到图片或融合时不发请求', async () => {
+    const provider = new DashScopeMultimodalProvider({
+      ...opts,
+      baseUrl: 'https://llm-api.aimo.plus/v1',
+    });
+    await expect(provider.embed({ imageDataUri: DATA_URI })).rejects.toMatchObject({
+      name: 'NonRetryableEmbeddingError',
+      message: 'GATEWAY_EMBEDDING_REQUIRES_TEXT',
+    });
+    await expect(provider.embed({ text: '正文', imageDataUri: DATA_URI })).rejects.toMatchObject({
+      name: 'NonRetryableEmbeddingError',
+      message: 'GATEWAY_EMBEDDING_REQUIRES_TEXT',
+    });
+    expect(nock.pendingMocks()).toEqual([]);
+  });
+
   it('modelHash / dimensions 来自构造参数', () => {
     const p = new DashScopeMultimodalProvider(opts);
     expect(p.dimensions()).toBe(DIM);

@@ -17,6 +17,15 @@ export interface DashScopeMultimodalProviderOptions {
   timeoutMs?: number;
 }
 
+/** New API 只接受纯文本 `/embeddings`。图和融合仍走百炼原生路径。 */
+function isLlmGatewayBase(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname === 'llm-api.aimo.plus';
+  } catch {
+    return false;
+  }
+}
+
 export class DashScopeMultimodalProvider implements EmbeddingProvider {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
@@ -40,13 +49,31 @@ export class DashScopeMultimodalProvider implements EmbeddingProvider {
     if (req.imageDataUri) contents.push({ image: req.imageDataUri });
     if (contents.length === 0) throw new NonRetryableEmbeddingError('EMPTY_EMBEDDING_REQUEST');
 
+    const gateway = isLlmGatewayBase(this.baseUrl);
+    const onlyText = contents.length === 1 ? contents[0]?.text : undefined;
+    if (gateway && onlyText === undefined) {
+      throw new NonRetryableEmbeddingError('GATEWAY_EMBEDDING_REQUIRES_TEXT');
+    }
+
     const parameters: Record<string, unknown> = {
       dimension: this.opts.dimension,
       output_type: this.opts.outputType,
     };
     if (contents.length > 1) parameters.enable_fusion = true;
 
-    const url = `${this.baseUrl}${MULTIMODAL_EMBEDDING_PATH}`;
+    const url = gateway ? `${this.baseUrl}/embeddings` : `${this.baseUrl}${MULTIMODAL_EMBEDDING_PATH}`;
+    const payload =
+      gateway && onlyText !== undefined
+        ? {
+            model: this.opts.model,
+            input: [onlyText],
+            dimensions: this.opts.dimension,
+          }
+        : {
+            model: this.opts.model,
+            input: { contents },
+            parameters,
+          };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let resp: Response;
@@ -57,11 +84,7 @@ export class DashScopeMultimodalProvider implements EmbeddingProvider {
           Authorization: `Bearer ${this.opts.apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          model: this.opts.model,
-          input: { contents },
-          parameters,
-        }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
     } catch (err) {
@@ -97,15 +120,21 @@ export class DashScopeMultimodalProvider implements EmbeddingProvider {
   }
 }
 
-function readEmbedding(data: unknown): number[] | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const output = (data as { output?: unknown }).output;
-  if (typeof output !== 'object' || output === null) return null;
-  const embeddings = (output as { embeddings?: unknown }).embeddings;
+function vectorFromList(embeddings: unknown): number[] | null {
   if (!Array.isArray(embeddings) || embeddings.length === 0) return null;
   const first = embeddings[0];
   if (typeof first !== 'object' || first === null) return null;
   const embedding = (first as { embedding?: unknown }).embedding;
   if (!Array.isArray(embedding) || !embedding.every((n) => typeof n === 'number')) return null;
   return embedding as number[];
+}
+
+function readEmbedding(data: unknown): number[] | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const record = data as { data?: unknown; output?: unknown };
+  const fromGateway = vectorFromList(record.data);
+  if (fromGateway) return fromGateway;
+  const output = record.output;
+  if (typeof output !== 'object' || output === null) return null;
+  return vectorFromList((output as { embeddings?: unknown }).embeddings);
 }
