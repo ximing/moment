@@ -14,6 +14,25 @@ export class Page {
 
 export const tabs: string[] = ['feed', 'chains', 'notifications', 'me']
 
+// Keep only visited tab roots mounted. Detail and edit pages belong to the active stack.
+export class TabPages {
+  private roots: Page[] = []
+
+  root(tab: string): Page {
+    const found = this.roots.find((p: Page) => p.page === tab)
+    if (found) return found
+    const page = new Page(tab)
+    this.roots.push(page)
+    return page
+  }
+
+  mounted(stack: Page[]): Page[] {
+    return this.roots.concat(stack.slice(1))
+  }
+
+  reset(): void { this.roots = [] }
+}
+
 export function pushPage(stack: Page[], next: Page): Page[] {
   // A link back to the source of a draft must open above the editor.
   // Reusing an older entry would unmount the editor and delete its local files.
@@ -93,6 +112,8 @@ export class Layout {
 }
 
 export function deepLink(url: string): Page | null {
+  const sub = /^moment:\/\/\/?chains\/([a-zA-Z0-9_-]{1,256})\/(settings|recaps\/(\d{4}-(?:0[1-9]|1[0-2])))\/?(?:[?#].*)?$/.exec(url)
+  if (sub) return sub[2] === 'settings' ? new Page('settings',sub[1]) : new Page('recap',sub[1],sub[3])
   const match = /^(?:moment:\/\/\/?|https:\/\/moment\.aimo\.plus\/)(invites|moments|chains)\/([a-zA-Z0-9_-]{1,256})\/?(?:[?#].*)?$/.exec(url)
   if (!match) return null
   return new Page(match[1] === 'invites' ? 'invite' : match[1] === 'moments' ? 'moment' : 'chain',match[2])
@@ -126,11 +147,27 @@ export interface Notices {
   nextCursor: string | null
 }
 
+const noticeLabels: Record<string,string> = {
+  'moment.created': '新时刻', 'comment.created': '新评论', 'reaction.created': '新表情', 'invite.created': '新邀请'
+}
+
+export function noticeTitle(n: Notice): string {
+  const p = n.payload
+  for (const value of [p.title,p.momentContent,p.content,p.chainName]) {
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return noticeLabels[n.type] || '时刻'
+}
+
+function targetId(value?: string): string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(value) ? value : ''
+}
+
 export function noticeTarget(n: Notice): Page | null {
   const p = n.payload
-  const token = p.inviteToken || p.data?.inviteToken
-  const moment = p.momentId || p.data?.momentId
-  const chain = p.chainId || p.data?.chainId
+  const token = targetId(p.inviteToken) || targetId(p.data?.inviteToken)
+  const moment = targetId(p.momentId) || targetId(p.data?.momentId)
+  const chain = targetId(p.chainId) || targetId(p.data?.chainId)
   if (n.type === 'invite.created' && token) return new Page('invite', token)
   return moment ? new Page('moment', moment) : chain ? new Page('chain', chain) : null
 }
@@ -159,7 +196,19 @@ export interface Thread {
   title: string
 }
 
+interface Question {
+  text: string
+  remaining: string
+}
+
+export function questionDraft(draft: string, suggestion: string = ''): Question {
+  const text = (suggestion || draft).trim()
+  return { text: text, remaining: text === draft.trim() ? '' : draft }
+}
+
 export interface Reference {
+  author?: { id: string; nickname: string; avatarUrl: string | null }
+  happenedTzOffset?: number
   id: string
   content: string
   happenedAt: string

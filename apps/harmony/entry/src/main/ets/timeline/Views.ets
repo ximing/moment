@@ -1,7 +1,9 @@
 import { MapComponent, mapCommon, map } from '@kit.MapKit'
 import { AsyncCallback } from '@kit.BasicServicesKit'
 import { api, C, errorText, Nav } from '../core/Core'
-import { Feedback } from './Cards'
+import { iconLabel } from '../core/Icons'
+import { shortTime } from '../core/Time'
+import { Feedback, TimelineIcon } from './Cards'
 import {
   Chain, Moment, TripSection, ViewDef, filterParam, groupTrips, localTime, metricTitle, wallTime
 } from './TimelineModel'
@@ -12,6 +14,7 @@ interface AxisItem { momentId: string; happenedAt: string; label: string; icon: 
 interface AxisResponse { items: AxisItem[] }
 interface Mood { date: string; mood: string; count: number }
 interface MoodResponse { days: Mood[] }
+const moodSlots: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 interface Pin { momentId: string; lat: number; lng: number; happenedAt: string; placeName: string | null }
 interface PinResponse { points: Pin[] }
 
@@ -96,7 +99,7 @@ struct FootprintMap {
         Row() {
           Column({ space: 5 }) {
             Text(pinText(pin)).fontColor(C.ink).fontSize(16)
-            Text(localTime(pin.happenedAt)).fontColor(C.muted).fontSize(13)
+            Text(localTime(pin.happenedAt, new Date().getTimezoneOffset())).fontColor(C.muted).fontSize(13)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           Text('›').fontSize(24).fontColor(C.stroke)
         }.width('100%').padding(14).borderRadius(14).backgroundColor(C.surface)
@@ -181,11 +184,21 @@ export struct AggregatePane {
   }
 
   @Builder
+  moodIcons(day: Mood) {
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(moodSlots.slice(0, day.count), (_index: number) => {
+        TimelineIcon({ value: day.mood })
+      }, (index: number) => String(index))
+    }.layoutWeight(1).accessibilityGroup(true).accessibilityText('心情' + iconLabel(day.mood) + '，' + day.count + '次')
+  }
+
+  @Builder
   trips() {
     if (!this.chain.payload?.trips?.length) {
       Feedback({ message: '还没有行程，可在链设置中补充行程日期。' })
     } else {
-      Text((this.hasMore ? '统计已加载的 ' : '共 ') + this.posts.length + ' 条时刻').fontSize(13).fontColor(C.muted)
+      Text(this.hasMore ? '统计已加载的 ' + this.posts.length + ' 条时刻，可在下方加载更多' :
+        '共 ' + this.posts.length + ' 条时刻').fontSize(13).fontColor(C.muted)
       ForEach(groupTrips(this.chain.payload?.trips ?? [], this.posts), (section: TripSection) => {
         Column({ space: 6 }) {
           Text(section.trip.name + ' · ' + section.moments.length + ' 条').fontWeight(FontWeight.Medium)
@@ -193,8 +206,11 @@ export struct AggregatePane {
           if (section.trip.start) {
             Text(section.trip.start + ' 至 ' + section.trip.end).fontSize(13).fontColor(C.muted)
           }
+          if (section.moments.length === 0) {
+            Text('已加载的范围里还没有这段行程的时刻。').fontSize(14).fontColor(C.muted)
+          }
           ForEach(section.moments, (m: Moment) => {
-            Text(wallTime(m).slice(5) + ' · ' + (m.content || '查看时刻') + ' ›').width('100%').fontColor(C.ink)
+            Text(wallTime(m) + ' · ' + (m.content || '查看时刻') + ' ›').width('100%').fontColor(C.ink)
               .fontSize(14).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ minHeight: 44 })
               .onClick(() => Nav.open('moment', m.id))
           }, (m: Moment) => m.id)
@@ -227,8 +243,13 @@ export struct AggregatePane {
           Row({ space: 12 }) {
             Circle({ width: 10, height: 10 }).fill(C.action)
             Column({ space: 5 }) {
-              Text(entry.label).fontSize(16).fontWeight(FontWeight.Medium).fontColor(C.ink)
-              Text(localTime(entry.happenedAt)).fontSize(13).fontColor(C.muted)
+              Row({ space: 6 }) {
+                if (entry.icon) {
+                  TimelineIcon({ value: entry.icon })
+                }
+                Text(entry.label).fontSize(16).fontWeight(FontWeight.Medium).fontColor(C.ink).layoutWeight(1)
+              }.width('100%')
+              Text(shortTime(entry.happenedAt, new Date().getTimezoneOffset())).fontSize(13).fontColor(C.muted)
               if (entry.note) {
                 Text(entry.note).fontSize(14).fontColor(C.muted)
               }
@@ -244,10 +265,10 @@ export struct AggregatePane {
         ForEach(this.moods, (day: Mood) => {
           Row({ space: 12 }) {
             Text(day.date).fontSize(13).fontColor(C.muted)
-            Text(day.mood.repeat(Math.min(day.count, 10))).fontSize(18).layoutWeight(1)
+            this.moodIcons(day)
             Text('× ' + day.count).fontSize(14).fontColor(C.ink)
           }.width('100%').padding(14).backgroundColor(C.surface).borderRadius(16)
-        }, (day: Mood) => day.date + day.mood)
+        }, (day: Mood) => day.date + day.mood + ':' + day.count)
       }
     }.width('100%')
   }

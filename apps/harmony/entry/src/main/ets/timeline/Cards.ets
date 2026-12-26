@@ -1,6 +1,9 @@
 import { api, C, Nav, toast, errorText, confirmAction } from '../core/Core'
+import { iconFile, iconLabel } from '../core/Icons'
+import { shortTime } from '../core/Time'
 import {
-  Author, Chain, MediaItem, Moment, Named, preview, reactions, resolveMedia, summary, templatePlace, timeLabel, visuals
+  Author, canEditMoment, Chain, MediaItem, Moment, Named, preview, reactions, reactionTotal, resolveMedia, summary,
+  summaryIcon, templatePlace, timeLabel, visuals
 } from './TimelineModel'
 import { Recording } from './Playback'
 
@@ -29,6 +32,21 @@ export async function removeMoment(id: string, detail: boolean): Promise<void> {
   const current = Nav.stack[Nav.stack.length - 1]
   if (detail && current.page === 'moment' && current.id === id) Nav.back(true)
   else Nav.changed()
+}
+
+@Component
+export struct TimelineIcon {
+  @Prop value: string
+  @Prop iconSize: number = 20
+
+  build() {
+    if (iconFile(this.value)) {
+      Image($rawfile('icons/' + iconFile(this.value))).width(this.iconSize).height(this.iconSize)
+        .accessibilityText(iconLabel(this.value))
+    } else {
+      Text(this.value).fontSize(this.iconSize).fontColor(C.ink)
+    }
+  }
 }
 
 @Component
@@ -138,10 +156,11 @@ export struct MomentBody {
         Column({ space: 3 }) {
           Text(this.item.author.nickname).fontWeight(FontWeight.Medium).fontSize(16).fontColor(C.ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(timeLabel(this.item, this.chain)).fontColor(C.muted).fontSize(12)
+          Text(timeLabel(this.item, shortTime(this.item.happenedAt, this.item.happenedTzOffset), this.chain))
+            .fontColor(C.muted).fontSize(12)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (this.item.payload?.mood) {
-          Text(this.item.payload!.mood!).fontSize(22)
+          TimelineIcon({ value: this.item.payload!.mood!, iconSize: 22 })
         }
       }.width('100%')
       ForEach(this.item.media.filter((entry: MediaItem) => entry.mime.startsWith('audio/')), (entry: MediaItem) => {
@@ -161,13 +180,21 @@ export struct MomentBody {
         this.attachments(visuals(this.item))
       }
       if (summary(this.item, this.chain)) {
-        Text(summary(this.item, this.chain)).fontSize(14).fontColor(C.focus)
+        Row({ space: 6 }) {
+          if (summaryIcon(this.item, this.chain)) {
+            TimelineIcon({ value: summaryIcon(this.item, this.chain), iconSize: 18 })
+          }
+          Text(summary(this.item, this.chain)).fontSize(14).fontColor(C.focus).layoutWeight(1)
+        }.width('100%')
       }
       if (this.item.persons.length || this.item.tags.length || this.item.place?.name || this.item.payload?.geo?.place_name) {
         this.labels()
       }
       if (!this.detail) {
         Row({ space: 8 }) {
+          if (reactionTotal(this.item) > 0) {
+            Text(reactionTotal(this.item) + ' 次回应').fontSize(13).fontColor(C.muted)
+          }
           Text(reactions(this.item)).fontSize(13).fontColor(C.muted).layoutWeight(1)
           Text(this.item.commentCount ? this.item.commentCount + ' 条评论  ›' : '写评论  ›').fontSize(13).fontColor(C.muted)
         }.width('100%')
@@ -208,7 +235,7 @@ export struct MomentCard {
 
   build() {
     Column() {
-      if (this.post.author.id === api.userId) {
+      if (canEditMoment(this.post, api.userId)) {
         Column() {
           this.content()
         }.width('100%').bindContextMenu(this.menu, ResponseType.LongPress)

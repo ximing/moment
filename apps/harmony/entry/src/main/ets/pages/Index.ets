@@ -24,6 +24,8 @@ struct Index {
   @StorageProp('unread') unread: number = 0
   @StorageProp('updateState') updateState: string = 'idle'
   @State stack: Page[] = Nav.stack
+  @State mountedPages: Page[] = Nav.roots.mounted(Nav.stack)
+  @State pendingLink: boolean = false
   @State layout: Layout = new Layout(360,false)
   @State showAssistant: boolean = false
   @State assistantVisit: number = 0
@@ -51,6 +53,7 @@ struct Index {
     }
     Nav.render = (pages: Page[]) => {
       this.stack = pages
+      this.mountedPages = Nav.roots.mounted(pages)
       this.resize()
     }
     this.start()
@@ -76,6 +79,7 @@ struct Index {
   private authChanged(): void {
     if (!this.loggedIn) {
       this.assistantVisit = 0
+      if (this.pendingLink) this.dismissLink()
       this.showAssistant = false
       inbox.reset()
     }
@@ -95,8 +99,16 @@ struct Index {
   private receive(): void {
     if (!this.loggedIn || !this.incoming) return
     const p = deepLink(this.incoming)
+    if (p && !Nav.follow(p)) {
+      this.pendingLink = true
+      return
+    }
+    this.dismissLink()
+  }
+
+  private dismissLink(): void {
+    this.pendingLink = false
     AppStorage.setOrCreate('incoming','')
-    if (p) Nav.open(p.page,p.id)
   }
 
   private resize(): void {
@@ -108,7 +120,15 @@ struct Index {
   @Builder
   page(p: Page) {
     Column() {
-      if (this.updateState === 'available' && this.stack.length === 1 && !this.keyboard && !this.layout.upper) {
+      if (this.pendingLink && p.key === this.stack[this.stack.length-1].key) {
+        Row({space: 6}) {
+          Text('收到时刻链接').fontSize(14).fontColor(C.ink).layoutWeight(1)
+          Button('忽略').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
+            .onClick(() => this.dismissLink())
+          Button('打开').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
+            .onClick(() => this.receive())
+        }.width('100%').padding({left: 16,right: 10,top: 6,bottom: 6}).backgroundColor(C.date)
+      } else if (this.updateState === 'available' && this.stack.length === 1 && !this.keyboard && !this.layout.upper) {
         Row({space: 6}) {
           Text('时刻有新版本').fontSize(14).fontColor(C.ink).layoutWeight(1)
             .maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
@@ -203,7 +223,7 @@ struct Index {
     Column() {
       Flex({direction: this.layout.upper ? FlexDirection.Column : FlexDirection.Row}) {
         if (this.layout.rail) { this.rail() }
-        ForEach(this.stack,(p: Page) => {
+        ForEach(this.mountedPages,(p: Page) => {
           this.page(p)
         },(p: Page) => String(p.key))
         if (this.layout.right && this.stack.length === 1) {

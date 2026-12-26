@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   audioLength, audioPosition, Filter, babyAge, describeSearch, EMOJIS, gallery, groupTrips, preview, reactionLabel,
-  recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime
+  recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime,
+  photoRatio, timeLabel, reactionTotal, canEditMoment, commentRows, summaryIcon, memoryDate, matchesRecap
 } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 
 test('feed and chain URLs use snake_case and encode the location and opaque cursor once', () => {
@@ -145,4 +146,61 @@ test('voice seeks use seconds before preparation and clamp to the actual player 
   assert.equal(audioPosition(23456.75, 45000), 23457)
   assert.equal(audioPosition(45000, 44321), 44320)
   assert.equal(audioPosition(-1, 0), 0)
+})
+
+test('detail media uses source dimensions if metadata is incomplete', () => {
+  assert.equal(photoRatio({width: 600, height: 800}, 320, 240), 0.75)
+  assert.equal(photoRatio({width: 600, height: null}), 1)
+  assert.equal(photoRatio({width: 600, height: null}, 500, 2000), 0.25)
+  assert.equal(photoRatio({width: 0, height: -1}, 1200, 600), 2)
+  assert.equal(photoRatio({width: null, height: null}, 0, 0), 1)
+})
+
+test('card time keeps backfill and birthdate alongside short wall time, trips keep the full year', () => {
+  const post = { happenedAt:'2025-04-30T16:05:00Z', happenedTzOffset:-480, isBackfill:true }
+  assert.equal(timeLabel(post, '昨天 00:05', {payload:{birthdate:'2024-05-01'}}), '昨天 00:05 · 补发 · 1 岁')
+  assert.equal(timeLabel({...post,isBackfill:false},'昨天 00:05'), '昨天 00:05')
+  assert.equal(wallTime(post), '2025-05-01 00:05')
+})
+
+test('card includes every reaction in the total, and author actions require a signed-in author', () => {
+  const post = { author:{id:'alice'}, reactions:[{emoji:'👏',count:4},{emoji:'❤️',count:3}] }
+  assert.equal(reactionTotal(post), 7)
+  assert.equal(reactionTotal({...post,reactions:[]}), 0)
+  assert.equal(canEditMoment(post, 'alice'), true)
+  assert.equal(canEditMoment(post, 'bob'), false)
+  assert.equal(canEditMoment(undefined, 'alice'), false)
+  assert.equal(canEditMoment({author:{id:''}}, ''), false)
+})
+
+test('catalog milestones include their icon only with a distinct summary', () => {
+  const chain = {templateManifest:{milestoneCatalog:[
+    {key:'join',label:'入职',icon:'milestone-join'}, {key:'smile',label:'第一次微笑',icon:'😊'}
+  ]}}
+  const post = {kind:'career-event',content:'新旅程',payload:{catalog_key:'join'}}
+  assert.equal(summaryIcon(post,chain), 'milestone-join')
+  assert.equal(summaryIcon({...post,payload:{catalog_key:'smile'}},chain), '😊')
+  assert.equal(summaryIcon({...post,payload:{custom_label:'新工作'}},chain), '')
+  assert.equal(summaryIcon({...post,content:' 入职 '},chain), '')
+  assert.equal(summaryIcon({...post,kind:'standard'},chain), '')
+})
+
+test('memory detail keeps the entry date across midnight, recap responses are scoped to chain and period', () => {
+  assert.equal(memoryDate('2026-12-31','2027-01-01'), '2026-12-31')
+  assert.equal(memoryDate('','2027-01-01'), '2027-01-01')
+  assert.equal(memoryDate('not-a-date','2027-01-01'), '2027-01-01')
+  const recap = {chainId:'one',period:'2026-10'}
+  assert.equal(matchesRecap(recap,'one','2026-10'), true)
+  assert.equal(matchesRecap(recap,'two','2026-10'), false)
+  assert.equal(matchesRecap(recap,'one','2026-11'), false)
+})
+
+test('a comment refresh replaces stale rows, while paged and just-created comments appear once', () => {
+  const before = [{id:'removed'}, {id:'kept'}]
+  const created = {id:'created'}
+  const first = commentRows(before,[{id:'kept'}, created],false)
+  assert.deepEqual(first,[{id:'kept'}, created])
+  assert.deepEqual(commentRows(first,[created],true),first)
+  assert.deepEqual(commentRows(first,[created,{id:'new'}],true),[...first,{id:'new'}])
+  assert.deepEqual(before,[{id:'removed'}, {id:'kept'}])
 })

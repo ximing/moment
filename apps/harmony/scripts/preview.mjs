@@ -74,13 +74,15 @@ async function frame(base, vp, height, file) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     if (!image) throw new Error('No frame received. See ' + folder)
-    if (screen === 'resize' || screen === 'related') {
+    if (['resize','related','tabs','discard'].includes(screen)) {
       if (screen === 'resize') assert.equal(vp, 840)
       let last
-      const steps = screen === 'resize' ? ['outer', 'inner', 'split', 'outer-again'] : ['draft','assistant','reference','returned']
+      const steps = screen === 'resize' ? ['outer', 'inner', 'split', 'outer-again'] :
+        screen === 'discard' ? ['draft','cancelled','discarded'] :
+        screen === 'tabs' ? ['filtered','notifications','back','offline'] : ['draft','assistant','reference','returned']
       for (const step of steps) {
         await new Promise(resolve => setTimeout(resolve, step === steps[0] ? 1250 : 2500))
-        if (!image || image.equals(last ?? Buffer.alloc(0))) throw new Error('Missing frame ' + step + ' in ' + folder)
+        if (!image || (step !== 'cancelled' && image.equals(last ?? Buffer.alloc(0)))) throw new Error('Missing frame ' + step + ' in ' + folder)
         const dest = file.replace(/\.jpg$/, '-' + step + '.jpg')
         writeFileSync(dest, image)
         console.log('Saved', dest)

@@ -1,9 +1,12 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api, C, confirmAction, errorText, Header, Nav, toast } from '../core/Core'
+import { Page } from '../core/Model'
+import { RequestError } from '../core/Session'
+import { PosterUpload, Slots, uploadQueue } from './Multipart'
 import { Attachments } from './Attachments'
 import { Asset, locate, removeAsset } from './Capture'
 import { asLocal, Chain, ChainDetail, ChainDraft, Coords, Draft, Manifest, MediaRow, Member, Original,
-  matchesPerson, Payload, Person, Tag, uploadPercent } from './Draft'
+  chainChoices, matchesPerson, Payload, Person, Tag } from './Draft'
 import { FormChip, TemplateForm } from './Fields'
 import { upload } from './Upload'
 import { resolveMedia } from '../timeline/TimelineModel'
@@ -25,6 +28,7 @@ export struct ComposePage {
   @State private choices: Chain[] = []
   @State private manifest: Manifest = {}
   @State private tags: Tag[] = []
+  @State private tagsReady: boolean = false
   @State private persons: Person[] = []
   @State private members: Member[] = []
   @State private search: string = ''
@@ -35,8 +39,12 @@ export struct ComposePage {
   @State private problem: string = ''
   @State private dictionaryError: boolean = false
   @State private busy: string = ''
-  @State private current: string = ''
-  @State private percent: number = -1
+  @State private progress: Slots = {}
+  @State private refreshing: boolean = false
+  @State private refreshFailed: boolean = false
+  @StorageProp('revision') @Watch('refreshChoices') revision: number = 0
+  private choiceVersion: number = 0
+  private poster: PosterUpload = new PosterUpload()
   @State private open: string = ''
   private alive: boolean = false
   private dirty: boolean = false
@@ -60,6 +68,7 @@ export struct ComposePage {
   }
 
   private clearMedia(): void {
+    this.poster = new PosterUpload()
     this.photos.forEach((p: Asset) => removeAsset(p))
     this.photos = []
     removeAsset(this.recordingOrVideo)
@@ -76,8 +85,9 @@ export struct ComposePage {
     this.prompting = true
     confirmAction('放弃这次编辑？', '尚未保存的文字和附件会一起移除。', '放弃').then((leave: boolean) => {
       this.prompting = false
-      if (!leave || !this.alive) return
-      this.dirty = false
+      if (!leave || !this.alive || Nav.guard !== this.guard) return
+      // The discard was confirmed. Rechecking placeTouched would reopen the dialog.
+      Nav.guard = undefined
       Nav.back()
     })
     return true
@@ -90,13 +100,13 @@ export struct ComposePage {
       const all = await api.get<Chain[]>('/api/chains')
       const edit = this.extra ? await api.get<Original>('/api/moments/' + this.extra) : undefined
       if (edit) {
-        await resolveMedia(edit.media, true, async (path: string) => {
+        await resolveMedia(edit.media, edit.type === 'video', async (path: string) => {
           if (!this.alive || this.session !== api.epoch) return ''
           return api.get<string>(path)
         })
       }
       if (!this.alive || this.session !== api.epoch) return
-      this.choices = all.filter((c: Chain) => c.myRole === 'editor' || c.myRole === 'owner' || c.id === edit?.chainId)
+      this.choices = chainChoices(all, edit?.chainId ?? '')
       if (!this.choices.length) return
       if (edit) this.draft.load(edit)
       else this.draft.switchChain(this.choices.find((c: Chain) => c.id === this.routeId)?.id || this.choices[0].id, this.choices)
@@ -110,6 +120,31 @@ export struct ComposePage {
     }
   }
 
+  // The assistant can open membership/settings screens above this draft.
+  // Refresh permissions without reloading the moment or discarding local edits.
+  private async refreshChoices(): Promise<void> {
+    if (!this.alive || this.loading || this.problem || !this.draft.chainId ||
+      !Nav.stack.some((p: Page) => p.page === 'compose')) return
+    const request = ++this.choiceVersion
+    this.refreshing = true
+    try {
+      const all = await api.get<Chain[]>('/api/chains')
+      if (!this.alive || this.session !== api.epoch || request !== this.choiceVersion) return
+      this.choices = chainChoices(all, this.draft.original?.chainId ?? '')
+      this.refreshFailed = false
+      if (!this.draft.accessIssue(this.choices)) this.loadOptions(this.draft.chainId)
+    } catch {
+      if (this.alive && request === this.choiceVersion) this.refreshFailed = true
+    } finally {
+      if (this.alive && request === this.choiceVersion) this.refreshing = false
+    }
+  }
+
+  private accessIssue(): string {
+    if (this.refreshFailed) return '时光链列表刷新失败，点击重试'
+    return this.draft.accessIssue(this.choices)
+  }
+
   private loadOptions(id: string): void {
     const path = '/api/chains/' + id
     const request = ++this.optionsVersion
@@ -120,7 +155,10 @@ export struct ComposePage {
       if (active()) this.manifest = result.templateManifest ?? {}
     }).catch(failed)
     api.get<Tags>(path + '/tags').then((result: Tags) => {
-      if (active()) this.tags = result.tags
+      if (active()) {
+        this.tags = result.tags
+        this.tagsReady = true
+      }
     }).catch(failed)
     api.get<Persons>(path + '/persons').then((result: Persons) => {
       if (active()) this.persons = result.persons
@@ -135,10 +173,12 @@ export struct ComposePage {
     if (id === this.draft.chainId || this.busy) return
     this.dirty = true
     this.draft.chain = this.selection
+    this.poster = new PosterUpload()
     this.draft.switchChain(id, this.choices)
     this.selection = this.draft.chain
     this.manifest = {}
     this.members = []
+    this.tagsReady = false
     this.tags = []
     this.persons = []
     this.search = ''
@@ -225,6 +265,7 @@ export struct ComposePage {
   private mediaChanged(items: Asset[]): void {
     this.dirty = true
     this.draft.mediaTouched = true
+    this.poster = new PosterUpload()
     const wall = items.find((item: Asset) => item.wall !== undefined)?.wall
     if (wall !== undefined) this.draft.setWall(wall, false)
     const point = items.find((item: Asset) => !!item.coords)?.coords
@@ -264,24 +305,20 @@ export struct ComposePage {
     const queue: Asset[] = []
     if (this.recordingOrVideo) queue.push(this.recordingOrVideo)
     queue.push(...this.photos)
-    const total = queue.reduce((sum: number, item: Asset) => sum + item.size, 0)
-    let done = 0
-    for (const item of queue) {
+    body['mediaIds'] = await uploadQueue<Asset>(queue, ids, async (item: Asset, order: number,
+      progress: (bytes: number) => void) => {
       if (!this.alive || api.epoch !== this.session) throw new Error('已取消发布')
-      this.current = item.uri
-      this.percent = 0
-      ids.push(await upload(item, ids.length, (loaded: number) => {
-        this.percent = Math.max(this.percent, uploadPercent(loaded, item.size))
-        this.busy = '上传 ' + uploadPercent(done + loaded, total) + '%'
-      }))
-      this.percent = 100
-      done += item.size
-    }
-    body['mediaIds'] = ids
-    if (this.recordingOrVideo?.poster && this.alive && api.epoch === this.session) {
+      return upload(item, order, progress)
+    }, (slots: Slots, percent: number) => {
+      if (!this.alive || api.epoch !== this.session) return
+      this.progress = slots
+      this.busy = '上传 ' + percent + '%'
+    })
+    const poster = this.recordingOrVideo?.poster
+    if (poster && this.alive && api.epoch === this.session) {
       try {
         this.busy = '上传封面…'
-        body['posterMediaId'] = await upload(this.recordingOrVideo.poster, 0, () => {})
+        body['posterMediaId'] = await this.poster.get(this.draft.chainId, poster.path, () => upload(poster, 0, () => {}))
       } catch {
         // The server accepts a video without a poster.
       }
@@ -290,6 +327,15 @@ export struct ComposePage {
 
   private async save(): Promise<void> {
     if (this.busy || this.recording || this.loading || this.problem || !this.choices.length) return
+    if (this.refreshing || this.accessIssue()) {
+      toast(this.refreshing ? '正在刷新时光链' : this.accessIssue())
+      return
+    }
+    if (this.tagsReady && this.selection.unavailableTags(this.tags).length) {
+      this.open = 'tags'
+      toast('有标签已被删除，请先在标签栏移除')
+      return
+    }
     this.busy = '准备中…'
     try {
       this.draft.chain = this.selection
@@ -299,22 +345,36 @@ export struct ComposePage {
       if (!this.alive || api.epoch !== this.session) return
       this.busy = this.extra ? '保存中…' : '发布中…'
       if (this.extra) await api.patch<Original>('/api/moments/' + this.extra, body)
-      else await api.post<Original>('/api/chains/' + this.draft.chainId + '/moments', body)
+      else {
+        try {
+          await api.post<Original>('/api/chains/' + this.draft.chainId + '/moments', body)
+        } catch (e) {
+          this.poster.rejected(e instanceof RequestError ? e.status : 0, (e as Error).message)
+          throw e as Error
+        }
+      }
       if (!this.alive) return
       this.dirty = false
       toast(this.extra ? '已保存' : '已发布')
       Nav.back(true)
     } catch (e) {
-      if (this.alive) toast(errorText(e as Error))
+      if (!this.alive || this.session !== api.epoch) return
+      toast(errorText(e as Error))
+      const code = (e as Error).message
+      if (code === 'TAG_NOT_IN_CHAIN' || code === 'PERSON_NOT_IN_CHAIN') {
+        this.open = code === 'TAG_NOT_IN_CHAIN' ? 'tags' : 'people'
+        this.loadOptions(this.draft.chainId)
+      } else if (code === 'CHAIN_ROLE_INSUFFICIENT' || code === 'CHAIN_NOT_FOUND') {
+        this.refreshChoices()
+      }
     } finally {
       this.busy = ''
-      this.current = ''
-      this.percent = -1
+      this.progress = {}
     }
   }
 
   private sectionText(key: string): string {
-    if (key === 'chain') return this.choices.find((c: Chain) => c.id === this.draft.chainId)?.name || ''
+    if (key === 'chain') return this.choices.find((c: Chain) => c.id === this.draft.chainId)?.name || '重新选择'
     if (key === 'people') return this.selection.people.map((p: Person) => p.name).join('、') || '选择或添加'
     return this.tags.filter((t: Tag) => this.selection.tags.includes(t.id))
       .map((t: Tag) => '#' + t.name).join('  ') || '选择标签'
@@ -334,6 +394,10 @@ export struct ComposePage {
   @Builder
   chainPicker() {
     this.section('chain', this.extra ? '时光链' : '发布到')
+    if (this.accessIssue()) {
+      Button(this.accessIssue()).fontSize(14).height(44).fontColor(C.danger).backgroundColor(C.dangerSoft)
+        .enabled(!this.refreshing).onClick(() => { this.refreshChoices() })
+    }
     if (this.open === 'chain') {
       if (this.extra && this.choices.length > 1) {
         Text('换链会清除原链的标签和人物。模板不同的链也会清空结构化内容，评论会保留。')
@@ -342,7 +406,7 @@ export struct ComposePage {
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         ForEach(this.choices, (c: Chain) => {
           FormChip({ label: c.name, selected: c.id === this.draft.chainId, tap: () => { this.changeChain(c.id) } })
-        }, (c: Chain) => c.id)
+        }, (c: Chain) => c.id + ':' + c.name)
       }
     }
   }
@@ -356,7 +420,7 @@ export struct ComposePage {
           ForEach(this.selection.people, (p: Person) => {
             FormChip({ label: p.name + (p.source === 'ai' ? ' · AI' : '') + ' ×', selected: true,
               tap: () => { this.togglePerson(p) } })
-          }, (p: Person) => p.id)
+          }, (p: Person) => p.id + ':' + p.name)
         }
       }
       Row({ space: 6 }) {
@@ -370,11 +434,11 @@ export struct ComposePage {
         ForEach(this.members.filter((m: Member) => matchesPerson(m.nickname, this.search)), (m: Member) => {
           FormChip({ label: m.nickname + ' · 成员', selected: this.selection.people.some((p: Person) => p.userId === m.userId),
             tap: () => { this.addPerson(m.nickname, m.userId) } })
-        }, (m: Member) => m.userId)
+        }, (m: Member) => m.userId + ':' + m.nickname)
         ForEach(this.persons.filter((p: Person) => matchesPerson(p.name, this.search) &&
           !this.members.some((m: Member) => m.userId === p.userId)), (p: Person) => {
           FormChip({ label: p.name, selected: this.selected(p.id), tap: () => { this.togglePerson(p) } })
-        }, (p: Person) => p.id)
+        }, (p: Person) => p.id + ':' + p.name)
       }
     }
   }
@@ -382,6 +446,15 @@ export struct ComposePage {
   @Builder
   tagsPicker() {
     this.section('tags', '标签')
+    if (this.tagsReady && this.selection.unavailableTags(this.tags).length) {
+      Button('移除已失效的标签（' + this.selection.unavailableTags(this.tags).length + '）')
+        .fontSize(14).height(44).fontColor(C.danger).backgroundColor(C.dangerSoft)
+        .onClick(() => {
+          this.dirty = true
+          const invalid = this.selection.unavailableTags(this.tags)
+          this.selection.tags = this.selection.tags.filter((id: string) => !invalid.includes(id))
+        })
+    }
     if (this.open === 'tags') {
       if (!this.tags.length) {
         Text('这条链还没有标签，可在链设置中创建。').fontSize(14).fontColor(C.muted)
@@ -390,7 +463,7 @@ export struct ComposePage {
         ForEach(this.tags, (t: Tag) => {
           FormChip({ label: '#' + t.name, selected: this.selection.tags.includes(t.id),
             tap: () => { this.toggleTag(t.id) } })
-        }, (t: Tag) => t.id)
+        }, (t: Tag) => t.id + ':' + t.name)
       }
     }
   }
@@ -444,7 +517,7 @@ export struct ComposePage {
         if (this.extra || this.draft.type !== 'text') {
           Attachments({ editing: !!this.extra, type: this.draft.type, kept: this.draft.retained,
             photos: $photos, recordingOrVideo: $recordingOrVideo, recording: $recording, processing: $busy,
-            percent: this.percent, current: this.current,
+            progress: this.progress,
             onChange: (items: Asset[]) => { this.mediaChanged(items) },
             onRemove: (id: string) => {
               this.draft.retained = this.draft.retained.filter((m: MediaRow) => m.id !== id)
@@ -455,8 +528,10 @@ export struct ComposePage {
           Button('部分选项加载失败，点此重试').fontColor(C.danger).backgroundColor(C.dangerSoft).height(44)
             .fontSize(14).onClick(() => { this.loadOptions(this.draft.chainId) })
         }
-        if (this.manifest.kinds?.length || this.manifest.momentFields?.length) {
-          TemplateForm({ manifest: this.manifest, locked: !!this.extra, kind: this.selection.kind,
+        if (this.draft.templateDropped) {
+          Text('目标链的模板不同，保存后将转成普通时刻。原模板字段不会保留。').fontSize(14).fontColor(C.muted)
+        } else if (this.manifest.kinds?.length || this.manifest.momentFields?.length) {
+          TemplateForm({ manifest: this.manifest, locked: !!this.extra, kind: this.selection.kind, chain: this.draft.chainId,
             data: this.selection.payload, changeKind: (kind: string) => {
               this.dirty = true
               this.selection.kind = kind
@@ -479,7 +554,7 @@ export struct ComposePage {
           this.busy || (this.extra ? '保存' : '发布'), onAction: () => { this.save() } })
       if (this.loading) {
         LoadingProgress().width(38).height(38).color(C.action).margin(32)
-      } else if (this.problem || !this.choices.length) {
+      } else if (this.problem || !this.draft.chainId) {
         Text(this.problem || '还没有可以发布的时光链').fontSize(16).fontColor(C.muted).padding(32)
         Button(this.problem ? '重新加载' : '新建时光链').height(46).fontColor(C.actionFg).backgroundColor(C.action)
           .onClick(() => {

@@ -124,3 +124,11 @@ test('validation issues produce unique actionable hints and never leak service t
     assert.equal(hint(bad),'有些内容需要改一改')
   }
 })
+
+test('only transient failures may retain a previously authorized page',async()=>{
+  const { transientFailure } = await import('../entry/src/main/ets/core/Session.ts')
+  for(const code of [408,429,500,502,503]) assert.equal(transientFailure(new RequestError(code,'HTTP_'+code)),true)
+  assert.equal(transientFailure(new Error('NETWORK_ERROR')),true)
+  for(const code of [400,401,403,404,410]) assert.equal(transientFailure(new RequestError(code,'HTTP_'+code)),false)
+  assert.equal(transientFailure(new Error('UNAUTHORIZED')),false)
+})

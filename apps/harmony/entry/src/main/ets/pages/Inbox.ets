@@ -1,14 +1,6 @@
 import { C, api, Header, errorText, toast, Nav } from '../core/Core'
-import { Notice, NoticeList, Notices, noticeTarget } from '../core/Model'
-
-const labels: Record<string,string> = {
-  'moment.created': '新时刻', 'comment.created': '新评论', 'reaction.created': '新表情', 'invite.created': '新邀请'
-}
-
-function title(n: Notice): string {
-  const p = n.payload
-  return p.title || p.momentContent || p.content || p.chainName || labels[n.type] || '时刻'
-}
+import { Notice, NoticeList, Notices, noticeTarget, noticeTitle } from '../core/Model'
+import { relativeTime } from '../core/Time'
 
 function load(cursor: string): Promise<Notices> {
   return api.get<Notices>('/api/notifications?limit=50' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))
@@ -40,11 +32,13 @@ class InboxService {
   }
 
   async read(id: string = ''): Promise<void> {
+    const epoch = api.epoch
     const ids: string[] = []
     if (id) ids.push(id)
     else {
       let cursor = ''
       do {
+        if (epoch !== api.epoch) return
         const result = await load(cursor)
         for (const n of result.notifications) {
           if (!n.readAt) ids.push(n.id)
@@ -53,15 +47,19 @@ class InboxService {
       } while (cursor)
     }
     for (let i = 0; i < ids.length; i += 100) {
+      if (epoch !== api.epoch) return
       const body: Record<string,string[]> = { 'ids': ids.slice(i,i+100) }
       await api.post<void>('/api/notifications/read',body)
+      if (epoch !== api.epoch) return
+      this.sequence++
+      const marked = new Set<string>(body.ids)
+      for (const n of this.list.items) {
+        if (marked.has(n.id)) n.readAt = new Date().toISOString()
+      }
+      this.publish()
     }
-    this.sequence++
-    const marked = new Set<string>(ids)
-    for (const n of this.list.items) {
-      if (marked.has(n.id)) n.readAt = new Date().toISOString()
-    }
-    this.publish()
+    // Read state is already committed. Merge concurrent arrivals without losing older pages.
+    if (epoch === api.epoch) await this.fetch('poll').catch(() => {})
   }
 }
 
@@ -74,12 +72,14 @@ export struct Inbox {
   @StorageProp('hasMore') more: boolean = false
   @State busy: boolean = false
   @State error: string = ''
+  @State operation: string = ''
 
   aboutToAppear(): void { this.run('poll') }
 
   private async run(mode: string): Promise<void> {
     if (this.busy) return
     this.busy = true
+    this.operation = mode
     this.error = ''
     try {
       if (mode === 'read') await inbox.read()
@@ -96,32 +96,37 @@ export struct Inbox {
 
   build() {
     Column() {
-      Header({title: '通知',back: false,action: this.unread ? '全部已读' : '刷新',
+      Header({title: '通知',back: false,action: this.busy && this.operation === 'read' ? '标记中…' : this.unread ? '全部已读' : '刷新',
         onAction: () => this.run(this.unread ? 'read' : 'first')})
       if (this.error) {
         Text(this.error + ' · 重试').fontColor(C.danger).padding(16).onClick(() => this.run('first'))
       }
-      Refresh({refreshing: this.busy}) {
+      Refresh({refreshing: this.busy && this.operation === 'first'}) {
         List({space: 10}) {
           ForEach(this.rows,(n: Notice) => {
             ListItem() {
               Row({space: 12}) {
                 Circle().width(9).height(9).fill(n.readAt ? C.line : C.action)
                 Column({space: 6}) {
-                  Text(title(n)).fontColor(C.ink).fontWeight(FontWeight.Bold).fontSize(16)
-                  if (n.payload.body) { Text(n.payload.body).fontSize(15).fontColor(C.ink) }
-                  Text(new Date(n.createdAt).toLocaleString()).fontSize(12).fontColor(C.muted)
+                  Text(noticeTitle(n)).fontColor(C.ink).fontWeight(FontWeight.Bold).fontSize(16)
+                  if (typeof n.payload.body === 'string' && n.payload.body) { Text(n.payload.body).fontSize(15).fontColor(C.ink) }
+                  Text(relativeTime(n.createdAt)).fontSize(12).fontColor(C.muted)
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               }.width('100%').padding(16).borderRadius(16).backgroundColor(n.readAt ? C.surface : C.date)
                 .onClick(() => this.open(n))
             }
-          },(n: Notice) => n.id + (n.readAt || ''))
+          },(n: Notice) => [n.id,n.readAt,noticeTitle(n),n.payload.body,relativeTime(n.createdAt)].join('|'))
+          if (this.busy && (this.operation === 'more' || !this.rows.length)) {
+            ListItem() {
+              Text('加载中…').width('100%').textAlign(TextAlign.Center).fontSize(15).fontColor(C.muted).padding(16)
+            }
+          }
           if (!this.rows.length && !this.error && !this.busy) {
             ListItem() {
               Text('还没有新消息').width('100%').textAlign(TextAlign.Center).fontSize(17).fontColor(C.muted).padding(36)
             }
           }
-          if (this.more) {
+          if (this.more && !this.busy) {
             ListItem() {
               Button('查看更多').width('100%').height(46).backgroundColor(C.surface).fontColor(C.tag)
                 .onClick(() => this.run('more'))

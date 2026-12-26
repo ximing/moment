@@ -163,6 +163,32 @@ export function sectionTitle(key: string): string {
   }
 }
 
+export function settingsSection(role: string, requested: string): string {
+  const allowed = sections(role)
+  return allowed.includes(requested) ? requested : allowed[0]
+}
+
+// A paused poll uses no timer. Resume by fetching immediately, then wait between requests.
+export function jobsDelay(role: string, visible: boolean, resumed: boolean): number {
+  if (role !== 'owner' || !visible) return -1
+  return resumed ? 0 : 10000
+}
+
+export function keepJobsOnFailure(role: string, code: string): boolean {
+  return role === 'owner' && !['CHAIN_ROLE_INSUFFICIENT', 'CHAIN_NOT_FOUND', 'UNAUTHORIZED',
+    'HTTP_401', 'HTTP_403', 'HTTP_404'].includes(code)
+}
+
+export function renamedPerson(people: Person[], id: string, draft: string): string {
+  const person = people.find((p: Person) => p.id === id)
+  const name = draft.trim()
+  return person && name !== person.name ? name : ''
+}
+
+export function inviteTerminal(code: string): boolean {
+  return ['INVITE_EXPIRED', 'INVITE_ALREADY_ACCEPTED', 'INVITE_EMAIL_MISMATCH'].includes(code)
+}
+
 export function invitationToken(value: string): string {
   const plain = value.trim()
   if (/^[a-zA-Z0-9_-]{64}$/.test(plain)) return plain

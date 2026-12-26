@@ -67,3 +67,50 @@ test('owners can send or revoke expired links, which never regain access by bein
   assert.equal(linkStatus(revoked, now), '已吊销')
   assert.equal(linkStatus(revoked, now - 1), '已吊销')
 })
+
+test('invite errors match the RN retry rules, including a transient missing invitation', async () => {
+  const { inviteTerminal } = await import('../entry/src/main/ets/chains/ChainModel.ts')
+  for (const error of ['INVITE_EXPIRED', 'INVITE_ALREADY_ACCEPTED', 'INVITE_EMAIL_MISMATCH']) {
+    assert.equal(inviteTerminal(error), true)
+  }
+  for (const error of ['INVITE_NOT_FOUND', 'NETWORK', 'HTTP_500', '']) {
+    assert.equal(inviteTerminal(error), false)
+  }
+})
+
+test('settings resolve restricted or stale destinations again after a transfer', async () => {
+  const { settingsSection } = await import('../entry/src/main/ets/chains/ChainModel.ts')
+  assert.equal(settingsSection('owner', ''), 'share')
+  assert.equal(settingsSection('owner', 'jobs'), 'jobs')
+  assert.equal(settingsSection('editor', 'jobs'), 'members')
+  assert.equal(settingsSection('editor', 'people'), 'people')
+  assert.equal(settingsSection('viewer', 'people'), 'members')
+  assert.equal(settingsSection('viewer', 'share'), 'members')
+  assert.equal(settingsSection('viewer', 'profile'), 'profile')
+})
+
+test('only visible owner tasks refresh immediately on return, then every ten seconds', async () => {
+  const { jobsDelay, keepJobsOnFailure } = await import('../entry/src/main/ets/chains/ChainModel.ts')
+  assert.equal(jobsDelay('owner', true, true), 0)
+  assert.equal(jobsDelay('owner', true, false), 10000)
+  for (const resumed of [true, false]) {
+    assert.equal(jobsDelay('owner', false, resumed), -1)
+    for (const role of ['editor','viewer','']) {
+      assert.equal(jobsDelay(role, true, resumed), -1)
+      assert.equal(keepJobsOnFailure(role, 'NETWORK'), false)
+    }
+  }
+  assert.equal(keepJobsOnFailure('owner', 'NETWORK'), true)
+  for (const code of ['CHAIN_ROLE_INSUFFICIENT','CHAIN_NOT_FOUND', 'UNAUTHORIZED']) {
+    assert.equal(keepJobsOnFailure('owner', code), false)
+  }
+})
+
+test('person rename trims changes and skips unchanged, empty or removed entries', async () => {
+  const { renamedPerson } = await import('../entry/src/main/ets/chains/ChainModel.ts')
+  const people = [{ id: 'a', name: '外公' }]
+  assert.equal(renamedPerson(people, 'a', '  爷爷  '), '爷爷')
+  assert.equal(renamedPerson(people, 'a', ' 外公 '), '')
+  assert.equal(renamedPerson(people, 'a', ' '), '')
+  assert.equal(renamedPerson(people, 'removed', '爷爷'), '')
+})

@@ -3,7 +3,7 @@ import { rcp } from '@kit.RemoteCommunicationKit'
 import { UIContext } from '@kit.ArkUI'
 import { Session, Profile, response, RequestError } from './Session'
 import { SecureStore } from './Vault'
-import { Page, pushPage, tabs } from './Model'
+import { Page, pushPage, tabs, TabPages } from './Model'
 import { COPY, validationHint } from './Errors'
 import { C } from './Colors'
 
@@ -64,15 +64,15 @@ export const api: Session = new Session(new SecureStore(),send,(user: Profile | 
   else {
     const empty: Profile = { id: '', nickname: '', email: '', avatarUrl: null }
     AppStorage.setOrCreate('profile',empty)
-    Nav.guard = undefined
-    Nav.home()
+    Nav.reset()
   }
   AppStorage.setOrCreate('loggedIn',!!user)
 })
 
 class NavigationState {
   guard?: (retaining?: boolean) => boolean
-  stack: Page[] = [new Page('feed')]
+  roots: TabPages = new TabPages()
+  stack: Page[] = [this.roots.root('feed')]
   render: (pages: Page[]) => void = () => {}
 
   assistant: (chain: string,moment: string) => void = () => {}
@@ -83,6 +83,12 @@ class NavigationState {
     this.stack = pages
     AppStorage.setOrCreate('topPage',pages[pages.length - 1].page)
     this.render(pages)
+  }
+
+  reset(): void {
+    this.guard = undefined
+    this.roots.reset()
+    this.apply([this.roots.root('feed')])
   }
 
   changed(): void {
@@ -98,7 +104,7 @@ class NavigationState {
       toast('已回到草稿，请先完成这次编辑')
       return
     }
-    this.apply([this.stack[0].page === tab ? this.stack[0] : new Page(tab)])
+    this.apply([this.roots.root(tab)])
     if (changed) this.changed()
   }
 
@@ -118,8 +124,14 @@ class NavigationState {
   }
 
   openRelated(page: string, id: string, extra: string = ''): void {
-    if (!['chain','moment','recap'].includes(page) || !id || this.guard?.(true)) return
-    this.apply(pushPage(this.stack,new Page(page,id,extra)))
+    if (!['chain','moment','recap'].includes(page) || !id) return
+    this.follow(new Page(page,id,extra))
+  }
+
+  follow(target: Page): boolean {
+    if (this.guard?.(true)) return false
+    this.apply(pushPage(this.stack,target))
+    return true
   }
 
   replace(page: string, id: string = '', extra: string = ''): void {

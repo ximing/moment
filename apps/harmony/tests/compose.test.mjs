@@ -1,8 +1,8 @@
 import test from 'node:test'
 import { resolveMedia, preview } from '../entry/src/main/ets/timeline/TimelineModel.ts'
-import { uploadParts } from '../entry/src/main/ets/compose/Multipart.ts'
+import { uploadParts, uploadQueue, PosterUpload, uploadPercent } from '../entry/src/main/ets/compose/Multipart.ts'
 import assert from 'node:assert/strict'
-import { matchesPerson, recordingItem, settleRecording, uploadPercent, Draft, asWall, asLocal, coordinate,
+import { chainChoices, matchesPerson, recordingItem, settleRecording, Draft, asWall, asLocal, coordinate,
   exifWall, setValue, fieldsFor } from '../entry/src/main/ets/compose/Draft.ts'
 
 const choices = [
@@ -85,7 +85,7 @@ test('template inputs follow manifest properties and can supply the body without
     milestoneCatalog: [{ key: 'smile', label: '第一次笑' }]
   }
   assert.equal(fieldsFor(manifest, 'milestone')[0].type, 'catalog')
-  assert.deepEqual(draft.chain.payload, { catalog_key: 'smile' })
+  assert.deepEqual(draft.chain.payload, { catalog_key: 'smile', custom_label: '旧值' })
   assert.equal(draft.body(manifest, 0, false).content, '第一次笑')
   draft.chain.kind = 'metric'
   draft.chain.payload = { metric: 'height', value: 102.5, unit: 'cm' }
@@ -241,4 +241,103 @@ test('legacy edit rows resolve audio, video, posters and pictures without changi
   assert.equal(preview(rows[2]), 'https://media.test/api/media/poster')
   assert.equal(calls.length, 4)
   assert.equal(draft.body({}, 1, false).mediaIds, undefined)
+})
+
+test('catalog and custom labels are independent fields, with the catalog preferred only on a hit', () => {
+  const draft = new Draft()
+  draft.chainId = 'a'
+  draft.chain.kind = 'career-event'
+  draft.chain.payload = setValue({ catalog_key: 'join', note: '今天' }, 'custom_label', '第一次实习')
+  const manifest = { milestoneCatalog: [{ key: 'join', label: '入职', icon: 'milestone-join' }] }
+  assert.equal(draft.body(manifest, 0, false).content, '入职')
+  assert.equal(draft.body({}, 0, false).content, '第一次实习')
+  draft.chain.payload = setValue(draft.chain.payload, 'catalog_key')
+  assert.deepEqual(draft.body(manifest, 0, false).payload, { custom_label: '第一次实习', note: '今天' })
+})
+
+test('edited drafts keep a viewer source and require a writable destination after membership refresh', () => {
+  const draft = edited()
+  const all = choices.map(c => ({ ...c, myRole: c.id === 'a' ? 'viewer' : 'editor' }))
+  const visible = chainChoices(all, 'a')
+  assert.equal(draft.accessIssue(visible), '')
+  assert.deepEqual(chainChoices(all, '').map(c => c.id), ['b', 'c'])
+  draft.switchChain('b', visible)
+  assert.equal(draft.templateDropped, false)
+  assert.match(draft.accessIssue(visible.filter(c => c.id !== 'b')), /重新选择/)
+  assert.match(draft.accessIssue(visible.filter(c => c.id !== 'a')), /原时光链/)
+  draft.switchChain('c', visible)
+  assert.equal(draft.templateDropped, true)
+  draft.content = ''
+  assert.throws(() => draft.body({}, 0, false), /写一句/)
+  draft.switchChain('a', visible)
+  assert.equal(draft.templateDropped, false)
+  assert.equal(draft.chain.payload.catalog_key, 'first-steps')
+})
+
+test('voice and photo slots keep independent percentages, with byte-weighted overall progress', async () => {
+  const frames = []
+  const items = [{ uri: 'audio', size: 75 }, { uri: 'photo', size: 25 }]
+  const ids = await uploadQueue(items, [], async (item, order, progress) => {
+    progress(15)
+    progress(item.size)
+    return item.uri + order
+  }, (slots, percent) => frames.push([slots, percent]))
+  assert.deepEqual(ids, ['audio0', 'photo1'])
+  assert.deepEqual(frames[0], [{ audio: 0, photo: 0 }, 0])
+  assert.deepEqual(frames.at(-2), [{ audio: 100, photo: 60 }, 90])
+  assert.deepEqual(frames.at(-1), [{ audio: 100, photo: 100 }, 100])
+})
+
+test('a failed edit upload retains existing media and retries new items in order', async () => {
+  const kept = ['original-audio', 'original-photo']
+  const items = [{ uri: 'new1', size: 10 }, { uri: 'new2', size: 10 }]
+  const send = async (item, order) => item.uri + '-' + order
+  await assert.rejects(uploadQueue(items, kept, async (item, order) => {
+    if (order === 3) throw new Error('offline')
+    return send(item, order)
+  }, () => {}), /offline/)
+  assert.deepEqual(kept, ['original-audio', 'original-photo'])
+  assert.deepEqual(await uploadQueue(items, kept, send, () => {}), [...kept, 'new1-2', 'new2-3'])
+})
+
+test('only a known unbound poster may be reused for the same chain and video', async () => {
+  const poster = new PosterUpload()
+  let count = 0
+  const send = async () => String(++count)
+  await assert.rejects(poster.get('a', 'frame1', async () => { throw new Error('offline') }))
+  assert.equal(await poster.get('a', 'frame1', send), '1')
+  poster.rejected(400, 'MOMENT_PAYLOAD_INVALID')
+  assert.equal(await poster.get('a', 'frame1', send), '1')
+  assert.equal(await poster.get('b', 'frame1', send), '2')
+  assert.equal(await poster.get('b', 'frame2', send), '3')
+  poster.rejected(400, 'MEDIA_INVALID')
+  assert.equal(await poster.get('b', 'frame2', send), '4')
+  poster.rejected(0, 'NETWORK_ERROR')
+  assert.equal(await poster.get('b', 'frame2', send), '5')
+})
+
+test('removed tags can be identified after refreshing a retained draft without losing valid selections', () => {
+  const draft = edited()
+  draft.chain.tags.push('second')
+  assert.deepEqual(draft.chain.unavailableTags([{ id: 'second' }]), ['tag'])
+  assert.deepEqual(draft.chain.tags, ['tag', 'second'])
+  draft.switchChain('c', choices)
+  assert.deepEqual(draft.chain.unavailableTags([]), [])
+  draft.switchChain('a', choices)
+  assert.deepEqual(draft.chain.unavailableTags([{ id: 'second' }, { id: 'tag' }]), [])
+})
+
+test('editing a gallery prefers its derived row and never downloads video solely for a thumbnail', async () => {
+  const rows = [
+    { id: 'photo', mime: 'image/jpeg', derivedUrl: '/api/media/photo?variant=derived' },
+    { id: 'video', mime: 'video/mp4', posterMediaId: 'cover' }
+  ]
+  const seen = []
+  await resolveMedia(rows, false, async path => {
+    seen.push(path)
+    return 'https://media.test' + path
+  })
+  assert.deepEqual(seen, ['/api/media/photo?variant=derived', '/api/media/cover'])
+  assert.equal(preview(rows[0]), 'https://media.test/api/media/photo?variant=derived')
+  assert.equal(preview(rows[1]), 'https://media.test/api/media/cover')
 })

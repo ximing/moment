@@ -29,3 +29,63 @@ export async function uploadParts(ticket: Ticket, size: number, sign: SignBatch,
   }
   return result
 }
+
+export function uploadPercent(bytes: number, total: number): number {
+  return total > 0 ? Math.min(100, Math.max(0, Math.floor(bytes * 100 / total))) : 0
+}
+
+interface TransferFile { uri: string; size: number }
+export type Slots = Record<string, number>
+type Transfer<T> = (item: T, order: number, progress: (bytes: number) => void) => Promise<string>
+
+// Editing prepends the kept IDs. A failed attempt must not mutate these or
+// reuse an unconfirmed attachment when the user tries again.
+export async function uploadQueue<T extends TransferFile>(items: T[], kept: string[], send: Transfer<T>,
+  update: (slots: Slots, percent: number) => void): Promise<string[]> {
+  const ids = kept.slice()
+  if (!items.length) return ids
+  const total = items.reduce((sum: number, item: T) => sum + item.size, 0)
+  let completed = 0
+  let slots: Slots = {}
+  for (const item of items) slots[item.uri] = 0
+  update(slots, 0)
+  for (const item of items) {
+    const progress = (loaded: number): void => {
+      const bytes = Math.min(item.size, Math.max(0, loaded))
+      const percent = uploadPercent(bytes, item.size)
+      if (slots[item.uri] === percent) return
+      const next: Slots = {}
+      for (const other of items) next[other.uri] = slots[other.uri]
+      next[item.uri] = percent
+      slots = next
+      update(next, uploadPercent(completed + bytes, total))
+    }
+    ids.push(await send(item, ids.length, progress))
+    progress(item.size)
+    completed += item.size
+  }
+  return ids
+}
+
+// RN retains the optional poster after a rejected create. Its generated JPEG
+// has a unique cache path even when the same picker video is selected twice.
+export class PosterUpload {
+  private chain: string = ''
+  private path: string = ''
+  private mediaId: string = ''
+
+  async get(chain: string, path: string, send: () => Promise<string>): Promise<string> {
+    if (this.mediaId && this.chain === chain && this.path === path) return this.mediaId
+    this.mediaId = ''
+    const id = await send()
+    this.chain = chain
+    this.path = path
+    this.mediaId = id
+    return id
+  }
+
+  rejected(status: number, code: string): void {
+    // A timeout, ambiguous server result or stale ID may mean it is bound.
+    if (status < 400 || status >= 500 || status === 408 || code === 'MEDIA_INVALID') this.mediaId = ''
+  }
+}

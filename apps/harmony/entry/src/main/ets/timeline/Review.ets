@@ -1,6 +1,6 @@
 import { api, C, Header, errorText } from '../core/Core'
 import { Feedback, MomentCard, resolveCards } from './Cards'
-import { localTime, Memories, MemoryGroup, Moment, Recap } from './TimelineModel'
+import { localTime, matchesRecap, Memories, memoryDate, MemoryGroup, Moment, Recap } from './TimelineModel'
 
 @Component
 export struct MemoriesPage {
@@ -10,10 +10,15 @@ export struct MemoriesPage {
   @State groups: MemoryGroup[] = []
   @State loading: boolean = true
   @State error: string = ''
-  private today: string = localTime(new Date().toISOString()).slice(0, 10)
+  private date: string = ''
   private gen: number = 0
 
+  aboutToDisappear(): void {
+    this.gen++
+  }
+
   aboutToAppear(): void {
+    this.date = memoryDate(this.routeId, localTime(new Date().toISOString()).slice(0, 10))
     this.reload()
   }
 
@@ -22,7 +27,7 @@ export struct MemoriesPage {
     this.loading = true
     this.error = ''
     try {
-      const data = await api.get<Memories>('/api/memories/today?date=' + encodeURIComponent(this.routeId || this.today))
+      const data = await api.get<Memories>('/api/memories/today?date=' + encodeURIComponent(this.date))
       for (const group of data.years) {
         if (gen !== this.gen) return
         await resolveCards(group.moments)
@@ -37,7 +42,7 @@ export struct MemoriesPage {
 
   build() {
     Column() {
-      Header({ title: '那年今日 · ' + (this.routeId || this.today).slice(5) })
+      Header({ title: '那年今日 · ' + this.date.slice(5) })
       if (this.error) {
         Feedback({ message: this.error, button: '重试', action: () => this.reload() })
       } else if (this.loading) {
@@ -75,8 +80,13 @@ export struct RecapPage {
   @StorageProp('timelineTouched') @Watch('reload') touched: string = ''
   @State recap: Recap | undefined = undefined
   @State highlights: Moment[] = []
+  @State highlightVersion: number = 0
   @State error: string = ''
   private gen: number = 0
+
+  aboutToDisappear(): void {
+    this.gen++
+  }
 
   aboutToAppear(): void {
     this.reload()
@@ -96,11 +106,19 @@ export struct RecapPage {
     try {
       const data = await api.get<Recap>('/api/chains/' + this.routeId + '/recaps/' + this.extra)
       if (gen !== this.gen) return
+      if (!matchesRecap(data, this.routeId, this.extra)) {
+        this.error = '回顾加载失败，请重试'
+        return
+      }
       this.recap = data
       const items = await Promise.all(data.highlights.map((id: string) => this.highlight(id)))
+      if (gen !== this.gen) return
       const available = items.filter((m: Moment | null) => m !== null) as Moment[]
       await resolveCards(available)
-      if (gen === this.gen) this.highlights = available
+      if (gen === this.gen) {
+        this.highlights = available
+        this.highlightVersion = gen
+      }
     } catch (err) {
       if (gen === this.gen) this.error = errorText(err as Error)
     }
@@ -132,7 +150,7 @@ export struct RecapPage {
               ListItem() {
                 MomentCard({ post: post })
               }
-            }, (post: Moment) => post.id + this.revision + this.touched)
+            }, (post: Moment) => post.id + ':' + this.highlightVersion)
           }
         }.layoutWeight(1).width('100%').padding({ left: 12, right: 12 }).contentEndOffset(24)
       } else {

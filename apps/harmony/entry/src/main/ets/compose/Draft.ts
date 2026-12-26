@@ -14,7 +14,7 @@ export interface Property { type?: string; enum?: string[] }
 interface Schema { properties?: Record<string, Property> }
 interface Publisher { label?: string }
 export interface Kind { key: string; label: string; publisher?: Publisher; payloadSchema: Schema }
-export interface Milestone { key: string; label: string }
+export interface Milestone { key: string; label: string; icon?: string }
 export interface Manifest { momentFields?: Field[]; kinds?: Kind[]; milestoneCatalog?: Milestone[] }
 export interface ChainDetail { templateManifest: Manifest }
 export type Payload = Record<string, Object | null>
@@ -34,6 +34,10 @@ export interface Original {
   media: MediaRow[]
 }
 
+export function chainChoices(all: Chain[], origin: string): Chain[] {
+  return all.filter((c: Chain) => c.myRole === 'editor' || c.myRole === 'owner' || c.id === origin)
+}
+
 export class ChainDraft {
   kind: string = 'standard'
   payload: Payload = {}
@@ -48,6 +52,10 @@ export class ChainDraft {
     d.people = m.persons
     d.tags = m.tags.map((t: Tag) => t.id)
     return d
+  }
+
+  unavailableTags(options: Tag[]): string[] {
+    return this.tags.filter((id: string) => !options.some((tag: Tag) => tag.id === id))
   }
 
   compatibleCopy(): ChainDraft {
@@ -100,7 +108,7 @@ export function fieldLabel(key: string): string {
   const labels: Record<string, string> = {
     'metric': '测量项目', 'height': '身高', 'weight': '体重', 'boy': '男宝', 'girl': '女宝', 'unknown': '未知',
     'unit': '单位', 'value': '数值', 'catalog_key': '里程碑', 'custom_label': '自定义里程碑',
-    'note': '随手记一句', 'topic': '主题'
+    'note': '随手记一句', 'topic': '主题', 'decision': '决定', 'next_step': '下一步'
   }
   return labels[key] || key
 }
@@ -126,8 +134,6 @@ export function setValue(data: Payload, key: string, value?: Object): Payload {
   const result: Payload = {}
   for (const name of Object.keys(data)) {
     if (name === key) continue
-    if (value !== undefined && ((name === 'catalog_key' && key === 'custom_label') ||
-      (name === 'custom_label' && key === 'catalog_key'))) continue
     result[name] = data[name]
   }
   if (value !== undefined) result[key] = value
@@ -137,7 +143,7 @@ export function setValue(data: Payload, key: string, value?: Object): Payload {
 function summary(data: Payload, manifest: Manifest): string {
   if (data['catalog_key']) {
     const hit = manifest.milestoneCatalog?.find((m: Milestone) => m.key === data['catalog_key'])
-    return hit?.label || String(data['catalog_key'])
+    return hit?.label || String(data['custom_label'] || data['catalog_key'])
   }
   if (data['custom_label'] || data['topic']) return String(data['custom_label'] || data['topic'])
   if (data['metric'] && typeof data['value'] === 'number') {
@@ -148,10 +154,6 @@ function summary(data: Payload, manifest: Manifest): string {
 
 export function matchesPerson(name: string, query: string): boolean {
   return name.toLowerCase().includes(query.trim().toLowerCase())
-}
-
-export function uploadPercent(bytes: number, total: number): number {
-  return total > 0 ? Math.min(100, Math.max(0, Math.floor(bytes * 100 / total))) : 0
 }
 
 export function recordingItem(uri: string, mime: string, seconds: number): MediaRow {
@@ -187,6 +189,7 @@ export class Draft {
   coords?: Coords
   placeTouched: boolean = false
   mediaTouched: boolean = false
+  templateDropped: boolean = false
   retained: MediaRow[] = []
   chain: ChainDraft = new ChainDraft()
   private saved = new Map<string, ChainDraft>()
@@ -208,6 +211,15 @@ export class Draft {
       : m.media
   }
 
+  // A retained draft may outlive a membership change. Never silently retarget
+  // it to the first writable chain when the chosen one becomes unavailable.
+  accessIssue(choices: Chain[]): string {
+    const origin = this.original?.chainId
+    if (origin && !choices.some((c: Chain) => c.id === origin)) return '无法访问原时光链，请检查成员权限'
+    if (!choices.some((c: Chain) => c.id === this.chainId)) return '当前时光链已不可用，请重新选择'
+    return ''
+  }
+
   switchChain(id: string, choices: Chain[]): void {
     if (this.chainId === id) return
     if (this.chainId) this.saved.set(this.chainId, this.chain)
@@ -215,6 +227,7 @@ export class Draft {
     const origin = this.original?.chainId ?? ''
     const template = choices.find((c: Chain) => c.id === id)?.template
     const same = template && template === choices.find((c: Chain) => c.id === origin)?.template
+    this.templateDropped = !!origin && id !== origin && !same
     this.chain = this.saved.get(id) ?? (same ? this.saved.get(origin)?.compatibleCopy() : undefined) ?? new ChainDraft()
   }
 
@@ -298,7 +311,7 @@ export class Draft {
     if (!this.chainId) throw new Error('请选择可编辑的时光链')
     if (content.length > 5000) throw new Error('正文最多 5000 字')
     if (chain.people.length > 20 || chain.tags.length > 20) throw new Error('人物和标签分别最多可选 20 个')
-    if (this.type === 'text' && photoCount === 0 && !content.trim() && (!edit || edit.kind === 'standard')) {
+    if (this.type === 'text' && photoCount === 0 && !content.trim() && (!edit || edit.kind === 'standard' || this.templateDropped)) {
       throw new Error('选一项或写一句，再发布')
     }
     if (this.type === 'media' && photoCount === 0) throw new Error('图文时刻至少保留一张照片')

@@ -132,6 +132,7 @@ export struct Account {
     return this.updateState === 'idle' ? this.installed : '有新版本'
   }
   @State nickname: string = ''
+  @State profileProblem: string = ''
   @State old: string = ''
   @State next: string = ''
   @State again: string = ''
@@ -142,6 +143,7 @@ export struct Account {
   private async save(kind: string): Promise<void> {
     if (this.busy) return
     this.busy = true
+    this.profileProblem = ''
     const version = api.epoch
     try {
       const body: Record<string,string | null> = {}
@@ -160,7 +162,9 @@ export struct Account {
       api.update(await api.patch<Profile>('/api/auth/me',body))
       Nav.changed()
       toast('资料已更新')
-    } catch (e) { toast(errorText(e as Error)) }
+    } catch (e) {
+      if (version === api.epoch) this.profileProblem = errorText(e as Error)
+    }
     finally { this.busy = false }
   }
 
@@ -172,8 +176,12 @@ export struct Account {
     try {
       const body: Record<string,string> = { 'oldPassword': this.old, 'newPassword': this.next }
       await api.post<void>('/api/auth/change-password',body)
+      const prompt = this.getUIContext().getPromptAction()
       api.clear()
-      toast('密码已修改，请重新登录')
+      await prompt.showDialog({
+        title: '密码已修改', message: '所有设备已退出登录，请用新密码重新登录。',
+        buttons: [{ text: '好', color: C.tag }]
+      }).catch(() => toast('密码已修改，请重新登录'))
     } catch (e) { toast(errorText(e as Error)) }
     finally { this.busy = false }
   }
@@ -233,11 +241,15 @@ export struct Account {
             }.backgroundColor(C.surface).borderRadius(18)
           } else if (this.page === 'profile') {
             Column() {
-              this.avatar(90)
+              Stack() { this.avatar(90) }.accessibilityText('更换头像').onClick(() => this.save('pick'))
               Button('更换头像').height(44).backgroundColor(Color.Transparent).fontColor(C.tag).onClick(() => this.save('pick'))
               if (this.user.avatarUrl) {
                 Button('去掉头像').height(44).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.save('clear'))
               }
+            }
+            if (this.profileProblem) {
+              Text(this.profileProblem).width('100%').fontColor(C.danger).fontSize(14).padding(12)
+                .backgroundColor(C.dangerSoft).borderRadius(12)
             }
             Field({ label: '昵称', value: $nickname })
             Button(this.busy ? '保存中…' : '保存昵称').width('100%').height(48).backgroundColor(C.action)

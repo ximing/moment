@@ -38,11 +38,39 @@ export function seed(root,screen) {
     }
     writeFileSync(path,text)
   }
-  const route = {feed:'',update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
+  const route = {feed:'',tabs:'',discard:"Nav.open('compose','chain0')",citation:"Nav.open('assistant')",update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
     related:"Nav.open('moment','item0'); Nav.open('compose','chain0')",hover:"Nav.open('moment','item0')",assistant:"Nav.open('assistant')",settings:"Nav.home('chains'); Nav.open('settings','chain0','profile')",chains:"Nav.home('chains')", detail:"Nav.open('moment','item0')", fold:"Nav.open('moment','item0')",
     compose:"Nav.open('compose','chain0')", resize:"Nav.open('compose','chain0')", me:"Nav.home('me')", notifications:"Nav.home('notifications')"}[screen]
   assert.notEqual(route,undefined)
   const mock = Object.fromEntries(Object.entries(fixtures).map(([key,val]) => [key,JSON.stringify(val)]))
+  if (screen === 'discard') {
+    // Cancel once, then confirm. A third prompt would trap the edited location.
+    edits('core/Core.ets',[
+      ['export async function confirmAction(', 'let prompts = 0\nexport async function confirmAction('],
+      ['    const answer = await ui.getPromptAction().showDialog({', `    if (action === '放弃') return ++prompts === 2
+    const answer = await ui.getPromptAction().showDialog({`]
+    ])
+  }
+  if (screen === 'citation') {
+    const thread={id:'conversation',title:'周末在河边'}
+    mock['/api/agent/threads']=JSON.stringify({threads:[thread]})
+    mock['/api/agent/threads/conversation']=JSON.stringify({thread,messages:[
+      {id:'request',role:'user',content:'周末去了哪里？',moments:[]},
+      {id:'answer',role:'assistant',content:'在河滨公园走了四公里，路上闻到了桂花香。',moments:[moments[0]]}
+    ]})
+    edits('pages/Assistant.ets',[["  @State selected: string = ''","  @State selected: string = 'conversation'"]])
+  }
+  if (screen === 'tabs') {
+    edits('timeline/Timeline.ets',[
+      ['@Component\nstruct Timeline {','let seeded = false\n@Component\nstruct Timeline {'],
+      ['    this.criteria.chainId = this.routeId', `    this.criteria.chainId = this.routeId
+    if (this.mode === 'feed' && !seeded) {
+      seeded = true
+      this.criteria.chainId = 'chain0'
+      this.criteria.published = true
+    }`]
+    ])
+  }
   if (screen === 'chain') {
     mock['/api/chains/chain0'] = JSON.stringify({
       ...fixtures['/api/chains/chain0'],
@@ -59,7 +87,9 @@ class DemoVault {
   clear(): void {}
 }
 async function mock(method: string,path: string,token: string,body?: Object): Promise<string> {
+  ${screen === 'tabs' ? "if (path.startsWith('/api/feed') && AppStorage.get<boolean>('previewOffline')) throw new Error('NETWORK_ERROR')" : ''}
   const data: Record<string,string> = ${JSON.stringify(mock)}
+  if (path.startsWith('/api/feed?') && path.includes('chain_ids=chain0')) return data['/api/chains/chain0/moments']
   return data[path.split('?')[0]] || '{}'
 }
 export const api: Session = new Session(new DemoVault(),mock,`]
@@ -72,12 +102,17 @@ export const api: Session = new Session(new DemoVault(),mock,`]
     `],
     // Start after initial layout. On a cold Previewer the first paint can lag
     // aboutToAppear by over one second, so startup timers can skip a frame.
-    ...(['related','resize'].includes(screen) ? [
+    ...(['related','resize','tabs','discard'].includes(screen) ? [
       ['  private heightVp:', '  private previewStarted: boolean = false\n  private heightVp:'],
       ['        this.heightVp = Number(area.height)',`        this.heightVp = Number(area.height)
         if (!this.previewStarted && this.heightVp > 0) {
           this.previewStarted = true
           ${screen === 'related' ? `setTimeout(() => { Nav.open('assistant') },2500)` :
+          screen === 'discard' ? `setTimeout(() => { Nav.back() },2500)
+          setTimeout(() => { Nav.back() },5000)` :
+          screen === 'tabs' ? `setTimeout(() => { Nav.home('notifications') },2500)
+          setTimeout(() => { Nav.home('feed') },5000)
+          setTimeout(() => { AppStorage.setOrCreate('previewOffline',true); Nav.changed() },7500)` :
           `setTimeout(() => { this.previewWidth = 840 },2500)
           setTimeout(() => { this.previewWidth = 600 },5000)
           setTimeout(() => { this.previewWidth = 360 },7500)`}
@@ -103,6 +138,7 @@ export const api: Session = new Session(new DemoVault(),mock,`]
     ['if (!edit) this.devicePlace(false)',`if (!edit && !previewFilled) {
         previewFilled = true
         this.draft.content = '还没发布 · 今天沿河走了四公里。'
+        ${screen === 'discard' ? "this.draft.setPlaceName('河滨公园')" : ''}
         this.dirty = true
       }`],
     ['@Component\nexport struct ComposePage', 'let previewFilled = false\n@Component\nexport struct ComposePage']

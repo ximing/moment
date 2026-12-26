@@ -1,4 +1,5 @@
 import { C, api, Nav, Header, errorText } from '../core/Core'
+import { transientFailure } from '../core/Session'
 import {
   Chain, Filter, localTime, Memories, MemoryGroup, Moment, MomentList, Named,
   Recap, Recaps, recapLabel, searchSummary, TagList, ViewDef
@@ -98,6 +99,9 @@ struct Timeline {
   @State loading: boolean = true
   @State refreshing: boolean = false
   @State loadingMore: boolean = false
+  @State retryMore: boolean = false
+  @StorageProp('foreground') @Watch('checkDate') foreground: boolean = true
+  @StorageProp('topPage') @Watch('checkDate') topPage: string = 'feed'
   @State error: string = ''
   @State metadataError: string = ''
   @State criteria: Filter = new Filter()
@@ -126,6 +130,12 @@ struct Timeline {
     this.tagGen++
   }
 
+  private checkDate(): void {
+    if (!this.foreground || this.topPage !== 'feed' || this.mode !== 'feed') return
+    const today = localTime(new Date().toISOString()).slice(0,10)
+    if (today !== this.today) this.loadMetadata()
+  }
+
   private reload(): void {
     this.loadMetadata()
     this.loadPage()
@@ -152,6 +162,9 @@ struct Timeline {
     const gen = ++this.metaGen
     this.metadataError = ''
     if (this.mode === 'feed') {
+      const today = localTime(new Date().toISOString()).slice(0,10)
+      if (today !== this.today) this.memoryLabel = ''
+      this.today = today
       api.get<Memories>('/api/memories/today?date=' + this.today).then((data: Memories) => {
         if (gen !== this.metaGen) return
         const count = data.years.reduce((n: number, year: MemoryGroup) => n + year.moments.length, 0)
@@ -181,25 +194,35 @@ struct Timeline {
     } catch (err) {
       if (gen === this.metaGen) {
         this.metadataError = errorText(err as Error)
-        this.chain = undefined
+        if (!transientFailure(err as Error)) {
+          this.chain = undefined
+          this.views = []
+          this.view = 'timeline'
+          this.latest = undefined
+        }
       }
     }
   }
 
   private async loadTags(): Promise<void> {
     const gen = ++this.tagGen
-    this.tags = []
-    if (!this.criteria.chainId) return
+    if (!this.criteria.chainId) {
+      this.tags = []
+      return
+    }
     try {
       const data = await api.get<TagList>('/api/chains/' + this.criteria.chainId + '/tags')
       if (gen !== this.tagGen) return
       this.tags = data.tags
       if (this.criteria.tagId && !this.tags.some((tag: Named) => tag.id === this.criteria.tagId)) {
         this.criteria.tagId = ''
-        this.loadPage()
+        this.restart()
       }
     } catch (err) {
-      if (gen === this.tagGen) this.metadataError = errorText(err as Error)
+      if (gen === this.tagGen) {
+        if (!transientFailure(err as Error)) this.tags = []
+        this.metadataError = errorText(err as Error)
+      }
     }
   }
 
@@ -209,13 +232,10 @@ struct Timeline {
     this.loading = !more
     this.loadingMore = more
     this.error = ''
-    if (!more) {
-      this.cursor = ''
-      this.parsed = ''
-    }
+    this.retryMore = more
     const filter = this.criteria
     filter.personId = this.person?.id ?? ''
-    filter.cursor = this.cursor
+    filter.cursor = more ? this.cursor : ''
     try {
       if (this.mode === 'search' && !this.query) {
         this.posts = []
@@ -235,7 +255,12 @@ struct Timeline {
     } catch (err) {
       if (gen === this.gen) {
         this.error = errorText(err as Error)
-        if (!more) this.posts = []
+        if (!transientFailure(err as Error)) {
+          this.posts = []
+          this.cursor = ''
+          this.parsed = ''
+          this.retryMore = false
+        }
       }
     } finally {
       if (gen === this.gen) {
@@ -248,6 +273,7 @@ struct Timeline {
 
   private selectChain(id: string): void {
     this.criteria.chainId = id
+    this.tags = []
     this.criteria.tagId = ''
     this.person = undefined
     this.loadTags()
@@ -256,6 +282,8 @@ struct Timeline {
 
   private restart(): void {
     this.scroller.scrollToIndex(0)
+    this.cursor = ''
+    this.parsed = ''
     this.posts = []
     this.loadPage()
   }
@@ -413,6 +441,8 @@ struct Timeline {
     } else if (this.mode === 'feed' && !this.chains.length && !this.metadataError) {
       Feedback({ message: '建第一条时光链，比如「宝宝成长」', button: '开一条新的链',
         action: () => Nav.open('newChain') })
+    } else if (this.canWrite()) {
+      Feedback({ message: '还没有记下任何一刻', button: '记下此刻', action: () => Nav.open('compose',this.writeTarget()) })
     } else {
       Feedback({ message: this.mode === 'search' ? '没有找到相关时刻，换个词试试。' : '还没有记下任何一刻' })
     }
@@ -500,8 +530,8 @@ struct Timeline {
         Column() {
           if (this.loading || this.loadingMore) {
             LoadingProgress().color(C.action).width(30).height(30)
-          } else if (this.error) {
-            Feedback({ message: this.error, button: '重新加载', action: () => this.loadPage(!!this.cursor) })
+          } else if (this.error && (!this.posts.length || this.retryMore)) {
+            Feedback({ message: this.error, button: '重新加载', action: () => this.loadPage(this.retryMore) })
           } else if (!this.posts.length && this.view === 'timeline') {
             this.empty()
           } else if (this.cursor) {
@@ -516,6 +546,10 @@ struct Timeline {
   build() {
     Column() {
       this.navigation()
+      if (this.error && this.posts.length && !this.retryMore) {
+        Text('刷新失败，已保留上次内容 · 重试').width('100%').fontColor(C.danger).fontSize(14)
+          .padding(12).backgroundColor(C.dangerSoft).onClick(() => this.reload())
+      }
       Stack({ alignContent: Alignment.BottomEnd }) {
         Refresh({ refreshing: $$this.refreshing }) {
           List({ space: 12, scroller: this.scroller }) {

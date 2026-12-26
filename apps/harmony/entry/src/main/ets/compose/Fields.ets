@@ -1,30 +1,26 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { C, errorText, toast } from '../core/Core'
+import { iconFile, iconLabel } from '../core/Icons'
 import { Field, fieldLabel, fieldsFor, Kind, Manifest, Milestone, Payload, setValue } from './Draft'
 import { locate } from './Capture'
 
 interface Unit { value: number; unit: string }
 interface Geo { lat: number; lng: number; place_name?: string }
 
-function icon(value: string): string {
-  const names: Record<string, string> = { '😄': 'mood-joy', '🥰': 'mood-love', '😭': 'mood-cry',
-    '😤': 'mood-angry', '😴': 'mood-sleepy' }
-  if (['rating-love', 'rating-good', 'rating-ok', 'rating-pass'].includes(value)) return value
-  return names[value] || ''
-}
-
 @Component
 export struct FormChip {
   @Prop label: string = ''
   @Prop selected: boolean = false
   @Prop symbol: string = ''
+  @Prop withLabel: boolean = false
   tap: () => void = () => {}
 
   build() {
-    Row() {
+    Row({ space: 5 }) {
       if (this.symbol) {
-        Image($rawfile('icons/' + this.symbol + '.svg')).width(26).height(26)
-      } else {
+        Image($rawfile('icons/' + this.symbol)).width(this.withLabel ? 18 : 26).height(this.withLabel ? 18 : 26)
+      }
+      if (!this.symbol || this.withLabel) {
         Text(this.label).fontSize(14).fontWeight(this.selected ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.selected ? C.bg : C.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -32,7 +28,7 @@ export struct FormChip {
     .padding({ left: this.symbol ? 9 : 14, right: this.symbol ? 9 : 14 })
     .constraintSize({ minHeight: 44, maxWidth: '100%' })
     .borderRadius(this.symbol ? 22 : 14)
-    .backgroundColor(this.selected ? (this.symbol ? C.select : C.ink) : C.secondaryBg)
+    .backgroundColor(this.selected ? (this.symbol && !this.withLabel ? C.select : C.ink) : C.secondaryBg)
     .accessibilityText((this.selected ? '已选中，' : '') + this.label)
     .onClick(this.tap)
   }
@@ -41,12 +37,23 @@ export struct FormChip {
 @Component
 export struct TemplateForm {
   @Prop manifest: Manifest = {}
-  @Prop kind: string = 'standard'
+  @Prop @Watch('cancelLocation') kind: string = 'standard'
+  @Prop @Watch('cancelLocation') chain: string = ''
   @Prop locked: boolean = false
   @Prop data: Payload = {}
   changeKind: (kind: string) => void = () => {}
   changeData: (data: Payload) => void = () => {}
   @State locating: string = ''
+  private request: number = 0
+
+  aboutToDisappear(): void {
+    this.request++
+  }
+
+  private cancelLocation(): void {
+    this.request++
+    this.locating = ''
+  }
 
   private set(key: string, value?: Object): void {
     this.changeData(setValue(this.data, key, value))
@@ -73,17 +80,18 @@ export struct TemplateForm {
 
   private async pick(key: string): Promise<void> {
     if (this.locating) return
-    const kind = this.kind
+    const request = ++this.request
     this.locating = key
     try {
       const position = await locate(true)
+      if (this.request !== request) return
       const item = this.data[key] as Geo
       const next: Geo = { lat: position.lat, lng: position.lng, place_name: item?.place_name }
-      if (this.kind === kind) this.set(key, next)
+      this.set(key, next)
     } catch (e) {
-      toast(errorText(e as Error))
+      if (this.request === request) toast(errorText(e as Error))
     } finally {
-      this.locating = ''
+      if (this.request === request) this.locating = ''
     }
   }
 
@@ -93,7 +101,7 @@ export struct TemplateForm {
       FormChip({ label: this.locating ? '正在定位…' : this.data[field.key] ? '重新定位' : '获取定位',
         tap: () => { this.pick(field.key) } })
       if (this.data[field.key]) {
-        FormChip({ label: '去掉位置', tap: () => { this.set(field.key) } })
+        FormChip({ label: '去掉位置', tap: () => { this.cancelLocation(); this.set(field.key) } })
       }
     }
     if (this.data[field.key]) {
@@ -133,12 +141,14 @@ export struct TemplateForm {
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         if (field.type === 'catalog') {
           ForEach(this.manifest.milestoneCatalog ?? [], (entry: Milestone) => {
-            FormChip({ label: entry.label, selected: this.data[field.key] === entry.key,
+            FormChip({ label: entry.label, symbol: iconFile(entry.icon || ''), withLabel: true,
+              selected: this.data[field.key] === entry.key,
               tap: () => { this.toggle(field.key, entry.key) } })
           }, (entry: Milestone) => entry.key)
         } else {
           ForEach(field.options ?? [], (option: string) => {
-            FormChip({ label: fieldLabel(option), symbol: field.type === 'emoji-picker' ? icon(option) : '',
+            FormChip({ label: field.type === 'emoji-picker' ? iconLabel(option) : fieldLabel(option),
+              symbol: field.type === 'emoji-picker' ? iconFile(option) : '',
               selected: this.data[field.key] === option, tap: () => { this.toggle(field.key, option) } })
           }, (option: string) => option)
         }

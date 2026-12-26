@@ -4,6 +4,7 @@ import { preview } from '../timeline/TimelineModel'
 import { C, errorText, toast } from '../core/Core'
 import { Asset, choose, photo, removeAsset, video, VoiceRecorder } from './Capture'
 import { MediaRow, recordingItem, settleRecording } from './Draft'
+import { Slots } from './Multipart'
 import { FormChip } from './Fields'
 
 function clock(seconds: number): string {
@@ -19,8 +20,7 @@ export struct Attachments {
   @Link recordingOrVideo: Asset | undefined
   @Link processing: string
   @Link recording: boolean
-  @Prop percent: number = -1
-  @Prop current: string = ''
+  @Prop progress: Slots = {}
   @State elapsed: number = 0
   onRemove: (id: string) => void = () => {}
   onChange: (images: Asset[]) => void = () => {}
@@ -53,7 +53,7 @@ export struct Attachments {
   }
 
   private async pick(camera: boolean): Promise<void> {
-    if (this.processing || this.recording) return
+    if (this.processing || this.recording || (this.type !== 'video' && this.slots() <= 0)) return
     const movie = this.type === 'video'
     this.processing = '选择中…'
     const batch: Asset[] = []
@@ -141,6 +141,13 @@ export struct Attachments {
     }
   }
 
+  private removeClip(): void {
+    if (this.processing || this.recording) return
+    removeAsset(this.recordingOrVideo)
+    this.recordingOrVideo = undefined
+    this.onChange([])
+  }
+
   @Builder
   tile(uri: string, id: string, videoItem: boolean) {
     Stack({ alignContent: Alignment.TopEnd }) {
@@ -154,14 +161,15 @@ export struct Attachments {
         Text('视频').fontColor(C.bg).backgroundColor(C.ink).fontSize(12).padding(4)
           .borderRadius(6).align(Alignment.BottomStart)
       }
-      if (uri && this.current === uri && this.percent >= 0) {
-        Progress({ type: ProgressType.Ring, value: this.percent, total: 100 })
+      if (!id && this.progress[uri] !== undefined) {
+        Progress({ type: ProgressType.Ring, value: this.progress[uri], total: 100 })
           .width(38).height(38).color(C.action).backgroundColor(C.surface).borderRadius(20)
-      } else {
+      } else if (!this.processing) {
         Button('×').width(26).height(26).fontSize(18).padding(0).fontColor(C.bg)
           .backgroundColor(C.ink).margin(4).accessibilityText('移除附件')
           .responseRegion({ x: -14, y: -4, width: 44, height: 44 })
           .onClick(() => {
+            if (this.processing) return
             if (id) {
               this.onRemove(id)
             } else {
@@ -190,12 +198,10 @@ export struct Attachments {
         }
         Text(clock(this.elapsed) + ' / 5:00').fontColor(C.danger).fontSize(16)
       } else if (this.recordingOrVideo) {
-        FormChip({ label: '重录', tap: () => { this.start() } })
-        FormChip({ label: '移除', tap: () => {
-          removeAsset(this.recordingOrVideo)
-          this.recordingOrVideo = undefined
-          this.onChange([])
-        } })
+        if (!this.processing) {
+          FormChip({ label: '重录', tap: () => { this.start() } })
+          FormChip({ label: '移除', tap: () => { this.removeClip() } })
+        }
       } else {
         FormChip({ label: '开始录音', selected: true, tap: () => { this.start() } })
         Text('限 5 分钟').fontSize(13).fontColor(C.muted)
@@ -230,11 +236,9 @@ export struct Attachments {
           Row({ space: 10 }) {
             Text(clock(this.recordingOrVideo.seconds || 0) + ' · ' + (this.recordingOrVideo.size / 1048576).toFixed(1) + ' MB')
               .fontColor(C.muted).fontSize(14)
-            FormChip({ label: '移除视频', tap: () => {
-              removeAsset(this.recordingOrVideo)
-              this.recordingOrVideo = undefined
-              this.onChange([])
-            } })
+            if (!this.processing) {
+              FormChip({ label: '移除视频', tap: () => { this.removeClip() } })
+            }
           }
         }
       } else if (this.photos.length || this.kept.length) {
@@ -247,10 +251,11 @@ export struct Attachments {
           }, (item: Asset) => item.uri)
         }
       }
-      if (this.recordingOrVideo && this.current === this.recordingOrVideo.uri && this.percent >= 0) {
+      if (this.recordingOrVideo && this.progress[this.recordingOrVideo.uri] !== undefined) {
         Row({ space: 8 }) {
-          Text((this.type === 'voice' ? '语音 ' : '视频 ') + this.percent + '%').fontSize(13).fontColor(C.muted)
-          Progress({ type: ProgressType.Linear, value: this.percent, total: 100 }).layoutWeight(1)
+          Text((this.type === 'voice' ? '语音 ' : '视频 ') + this.progress[this.recordingOrVideo.uri] + '%')
+            .fontSize(13).fontColor(C.muted)
+          Progress({ type: ProgressType.Linear, value: this.progress[this.recordingOrVideo.uri], total: 100 }).layoutWeight(1)
             .color(C.action).backgroundColor(C.line)
         }.width('100%')
       }

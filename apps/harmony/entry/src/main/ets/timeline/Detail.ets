@@ -1,15 +1,34 @@
 import { api, C, Nav, Header, confirmAction, toast, errorText } from '../core/Core'
-import { Avatar, Feedback, MomentBody, removeMoment, resolveCards } from './Cards'
+import { relativeTime } from '../core/Time'
+import { iconLabel } from '../core/Icons'
+import { Avatar, Feedback, MomentBody, removeMoment, resolveCards, TimelineIcon } from './Cards'
 import { Movie, Gallery } from './Playback'
 import {
-  Moment, MediaItem, CommentRow, Comments, EMOJIS, gallery, localTime, reactionLabel, filterParam
+  Moment, MediaItem, CommentRow, commentRows, Comments, EMOJIS, gallery, canEditMoment, photoRatio, reactionLabel, filterParam
 } from './TimelineModel'
 
 interface CommentInput { content: string }
 interface ReactionInput { emoji: string }
 
-const reactionIcons: string[] = ['reaction-like', 'reaction-love', 'reaction-laugh', 'reaction-wow',
-  'reaction-sad', 'reaction-celebrate', 'mood-love', 'reaction-clap', 'reaction-strong', 'reaction-thanks']
+@Component
+struct DetailPhoto {
+  @Prop item: MediaItem
+  @State ratio: number = 1
+  open: () => void = () => {}
+
+  aboutToAppear(): void {
+    this.ratio = photoRatio(this.item)
+  }
+
+  build() {
+    Image(this.item.url).objectFit(ImageFit.Contain).width('100%').aspectRatio(this.ratio)
+      .borderRadius(14).backgroundColor(C.fieldBg).accessibilityText('查看大图')
+      .onComplete((event) => {
+        if (event) this.ratio = photoRatio(this.item, event.width, event.height)
+      })
+      .onClick(this.open)
+  }
+}
 
 @Component
 export struct MomentPage {
@@ -42,6 +61,23 @@ export struct MomentPage {
     this.fetchComments()
   }
 
+  private async actions(): Promise<void> {
+    const post = this.post
+    if (!post || !canEditMoment(post, api.userId)) {
+      this.reload()
+      return
+    }
+    try {
+      const action = await this.getUIContext().getPromptAction().showActionMenu({
+        buttons: [{ text: '编辑', color: C.ink }, { text: '删除', color: C.danger }, { text: '刷新', color: C.ink }]
+      })
+      if (post.id !== this.post?.id || !canEditMoment(this.post, api.userId)) return
+      if (action.index === 0) Nav.open('compose', post.chainId, post.id)
+      if (action.index === 1) await removeMoment(post.id, true)
+      if (action.index === 2) this.reload()
+    } catch { /* The native action menu rejects on cancel. */ }
+  }
+
   private async fetchPost(): Promise<void> {
     const gen = ++this.gen
     this.error = ''
@@ -60,13 +96,14 @@ export struct MomentPage {
   private async fetchComments(more: boolean = false): Promise<void> {
     if (more && (this.fetching || !this.cursor)) return
     const gen = ++this.commentGen
+    if (!more) this.cursor = ''
     this.fetching = true
     this.commentError = ''
     try {
       const path = '/api/moments/' + this.routeId + '/comments?limit=50' + filterParam('cursor', more ? this.cursor : '')
       const page = await api.get<Comments>(path)
       if (gen !== this.commentGen) return
-      this.comments = more ? this.comments.concat(page.comments) : page.comments
+      this.comments = commentRows(this.comments, page.comments, more)
       this.cursor = page.nextCursor ?? ''
     } catch (err) {
       if (gen === this.commentGen) this.commentError = errorText(err as Error)
@@ -95,8 +132,9 @@ export struct MomentPage {
   }
 
   private async syncCard(): Promise<void> {
+    // A successful write must also update the feed if the detail reload fails.
+    AppStorage.setOrCreate('timelineTouched', this.routeId + ':' + Date.now())
     await this.fetchPost()
-    if (this.post) AppStorage.setOrCreate('timelineTouched', this.routeId + ':' + Date.now())
   }
 
   private async comment(deleteId: string = ''): Promise<void> {
@@ -116,12 +154,13 @@ export struct MomentPage {
         if (content === this.draft.trim()) this.draft = ''
         if (this.cursor || this.fetching || this.commentError) {
           toast('评论已发送')
-          if (this.fetching || this.commentError) this.fetchComments()
         } else {
-          this.comments = this.comments.concat([created])
+          this.comments = commentRows(this.comments, [created], true)
         }
       }
-      await this.syncCard()
+      // Re-read the first page on both writes, including comments posted by other members.
+      // fetchComments invalidates any older page still in flight before the write.
+      await Promise.all([this.syncCard(), this.fetchComments()])
     } catch (err) {
       toast(errorText(err as Error))
     } finally {
@@ -140,13 +179,10 @@ export struct MomentPage {
   mediaView() {
     ForEach(this.post!.media, (item: MediaItem) => {
       if (item.mime.startsWith('image/')) {
-        Image(item.url).objectFit(ImageFit.Contain).width('100%')
-          .aspectRatio((item.width || 1) / (item.height || 1)).borderRadius(14)
-          .backgroundColor(C.fieldBg).accessibilityText('查看大图')
-          .onClick(() => {
-            this.photoIndex = gallery(this.post!).findIndex((p: MediaItem) => p.id === item.id)
-            this.galleryOpen = true
-          })
+        DetailPhoto({ item: item, open: () => {
+          this.photoIndex = gallery(this.post!).findIndex((p: MediaItem) => p.id === item.id)
+          this.galleryOpen = true
+        } })
       } else if (item.mime.startsWith('video/')) {
         Movie({ item: item })
       }
@@ -156,14 +192,16 @@ export struct MomentPage {
   @Builder
   reactionBar() {
     Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(EMOJIS, (emoji: string, i: number) => {
+      ForEach(EMOJIS, (emoji: string) => {
         Row({ space: 3 }) {
-          Image($rawfile('icons/' + reactionIcons[i] + '.svg')).width(22).height(22)
+          TimelineIcon({ value: emoji, iconSize: 22 })
           Text(reactionLabel(this.post!, emoji).slice(emoji.length).trim()).fontSize(12)
             .fontColor(this.post!.myReaction === emoji ? C.selectFg : C.ink)
         }.height(44).constraintSize({ minWidth: 44 }).justifyContent(FlexAlign.Center).padding({ left: 6, right: 6 })
           .borderRadius(22).backgroundColor(this.post!.myReaction === emoji ? C.select : C.surface)
-          .margin({ right: 4, bottom: 4 }).enabled(!this.sending).accessibilityText(reactionLabel(this.post!, emoji))
+          .margin({ right: 4, bottom: 4 }).enabled(!this.sending)
+          .accessibilityText((this.post!.myReaction === emoji ? '已选中，' : '') +
+            reactionLabel(this.post!, emoji).replace(emoji, iconLabel(emoji)))
           .onClick(() => this.react(emoji))
       }, (emoji: string) => emoji + reactionLabel(this.post!, emoji) + (this.post!.myReaction === emoji ? 'y' : 'n'))
     }.width('100%')
@@ -177,7 +215,7 @@ export struct MomentPage {
         Avatar({ person: item.author })
         Column({ space: 4 }) {
           Text(item.author.nickname).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink)
-          Text(localTime(item.createdAt)).fontSize(12).fontColor(C.muted)
+          Text(relativeTime(item.createdAt)).fontSize(12).fontColor(C.muted)
           Text(item.content).fontSize(15).fontColor(C.ink).lineHeight(22).copyOption(CopyOptions.LocalDevice)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (item.author.id === api.userId) {
@@ -185,7 +223,7 @@ export struct MomentPage {
             .enabled(!this.sending).onClick(() => this.comment(item.id))
         }
       }.width('100%').alignItems(VerticalAlign.Top)
-    }, (item: CommentRow) => item.id + item.author.nickname)
+    }, (item: CommentRow) => item.id + item.author.nickname + (item.author.avatarUrl ?? '') + relativeTime(item.createdAt))
     if (this.fetching) {
       LoadingProgress().width(28).height(28).color(C.action)
     } else if (this.commentError) {
@@ -204,15 +242,6 @@ export struct MomentPage {
       MomentBody({ item: this.post!, detail: true })
       this.mediaView()
       this.reactionBar()
-      if (this.post!.author.id === api.userId) {
-        Row({ space: 12 }) {
-          Blank()
-          Text('编辑').fontSize(14).fontColor(C.ink).width(44).height(44).textAlign(TextAlign.Center)
-            .onClick(() => Nav.open('compose', this.post!.chainId, this.post!.id))
-          Text('删除').fontSize(14).fontColor(C.danger).width(44).height(44).textAlign(TextAlign.Center)
-            .onClick(() => removeMoment(this.post!.id, true))
-        }.width('100%')
-      }
       Divider().color(C.line)
       this.commentList()
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
@@ -220,7 +249,8 @@ export struct MomentPage {
 
   build() {
     Column() {
-      Header({ title: '时刻详情', momentId: this.routeId, action: '刷新', onAction: () => this.reload() })
+      Header({ title: '时刻详情', momentId: this.routeId,
+        action: canEditMoment(this.post, api.userId) ? '更多' : '刷新', onAction: () => this.actions() })
       if (this.error) {
         Feedback({ message: this.error, button: '重试', action: () => this.reload() })
       } else if (this.post) {

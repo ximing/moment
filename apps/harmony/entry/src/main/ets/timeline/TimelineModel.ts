@@ -53,7 +53,7 @@ export interface CommentRow { id: string; author: Author; createdAt: string; con
 export interface Comments { comments: CommentRow[]; nextCursor: string | null }
 export interface MemoryGroup { year: number; moments: Moment[] }
 export interface Memories { years: MemoryGroup[] }
-export interface Recap { period: string; status: string; content: string; highlights: string[] }
+export interface Recap { chainId: string; period: string; status: string; content: string; highlights: string[] }
 export interface Recaps { recaps: Recap[] }
 
 export interface Trip { name: string; start: string; end: string }
@@ -156,9 +156,9 @@ export function babyAge(birthday: string, date: string): string {
   return Math.floor(months / 12) + ' 岁' + (months % 12 ? ' ' + (months % 12) + ' 个月' : '')
 }
 
-export function timeLabel(m: Moment, chain?: Chain): string {
+export function timeLabel(m: Moment, shortDate: string, chain?: Chain): string {
   const age = babyAge(chain?.payload?.birthdate ?? '', wallTime(m))
-  return wallTime(m) + (m.isBackfill ? ' · 补发' : '') + (age ? ' · ' + age : '')
+  return shortDate + (m.isBackfill ? ' · 补发' : '') + (age ? ' · ' + age : '')
 }
 
 export function groupTrips(trips: Trip[], moments: Moment[]): TripSection[] {
@@ -181,13 +181,39 @@ export function metricTitle(name: string): string {
   return name === 'height' ? '身高' : name === 'weight' ? '体重' : name
 }
 
+function milestone(m: Moment, chain?: Chain): Milestone | undefined {
+  const key = m.payload?.catalog_key
+  return key ? chain?.templateManifest?.milestoneCatalog?.find((e: Milestone) => e.key === key) : undefined
+}
+
 export function summary(m: Moment, chain?: Chain): string {
   const p = m.payload
   if (!p || m.kind === 'standard') return ''
-  const entry = chain?.templateManifest?.milestoneCatalog?.find((e: Milestone) => e.key === p.catalog_key)
+  const entry = milestone(m, chain)
   let label = entry?.label ?? p.custom_label ?? p.topic ?? p.catalog_key ?? ''
   if (p.metric && typeof p.value === 'number') label = metricTitle(p.metric) + ' ' + p.value + (p.unit ?? '')
   return label === m.content.trim() ? '' : label
+}
+
+export function summaryIcon(m: Moment, chain?: Chain): string {
+  return summary(m, chain) ? (milestone(m, chain)?.icon ?? '') : ''
+}
+
+// A list request may already contain the comment returned by a concurrent POST.
+export function commentRows(current: CommentRow[], incoming: CommentRow[], append: boolean): CommentRow[] {
+  if (!append) return incoming
+  const byId = new Map<string, CommentRow>()
+  current.forEach((row: CommentRow) => byId.set(row.id, row))
+  incoming.forEach((row: CommentRow) => byId.set(row.id, row))
+  return Array.from(byId.values())
+}
+
+export function canEditMoment(m: Moment | undefined, userId: string): boolean {
+  return !!userId && m?.author.id === userId
+}
+
+export function reactionTotal(m: Moment): number {
+  return m.reactions.reduce((sum: number, r: Reaction) => sum + r.count, 0)
 }
 
 export function reactionLabel(m: Moment, emoji: string): string {
@@ -197,6 +223,12 @@ export function reactionLabel(m: Moment, emoji: string): string {
 
 export function reactions(m: Moment): string {
   return m.reactions.map((r: Reaction) => r.emoji + ' ' + r.count).join('   ')
+}
+
+// Older attachments may have just one dimension. Use a complete pair from the same source.
+export function photoRatio(item: MediaItem, width: number = 0, height: number = 0): number {
+  if (item.width && item.height && item.width > 0 && item.height > 0) return item.width / item.height
+  return width > 0 && height > 0 ? width / height : 1
 }
 
 export function gallery(m: Moment): MediaItem[] {
@@ -264,6 +296,14 @@ export function searchSummary(previous: string, more: boolean, parsed?: Parsed):
 export function templatePlace(item: Moment): string {
   const label = item.payload?.geo?.place_name?.trim() ?? ''
   return label === item.place?.name?.trim() ? '' : label
+}
+
+export function memoryDate(date: string, today: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : today
+}
+
+export function matchesRecap(data: Recap, chainId: string, period: string): boolean {
+  return data.chainId === chainId && data.period === period
 }
 
 export function recapLabel(recap?: Recap): string {

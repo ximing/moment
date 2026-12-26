@@ -1,5 +1,6 @@
 import { api, C, errorText, Header, Nav, toast } from '../core/Core'
-import { Chain, invitationToken, Joined, Member, moveChain, NewChain, OrderBody, roleTitle, Template } from './ChainModel'
+import { iconFile, iconLabel } from '../core/Icons'
+import { Chain, invitationToken, inviteTerminal, Joined, Member, moveChain, NewChain, OrderBody, roleTitle, Template } from './ChainModel'
 import { ChainMark, MemberMark } from './Identity'
 
 export { SettingsPage } from './Settings'
@@ -208,7 +209,12 @@ export struct NewChainPage {
           } else {
             ForEach(this.templates, (item: Template) => {
               Row({ space: 14 }) {
-                Image($rawfile('icons/' + item.icon + '.svg')).width(36).height(36).objectFit(ImageFit.Contain)
+                if (iconFile(item.icon)) {
+                  Image($rawfile('icons/' + iconFile(item.icon))).width(36).height(36).objectFit(ImageFit.Contain)
+                    .accessibilityText(iconLabel(item.icon))
+                } else {
+                  Text(item.icon).fontColor(C.ink).fontSize(20).constraintSize({ maxWidth: 60 })
+                }
                 Column({ space: 4 }) {
                   Text(item.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(C.ink)
                   if (item.description) {
@@ -272,9 +278,9 @@ export struct InvitePage {
       if (token === invitationToken(this.input)) this.result = joined
       Nav.changed()
     } catch (e) {
+      if (token !== invitationToken(this.input)) return
       const error = e as Error
-      this.terminal = ['INVITE_NOT_FOUND', 'INVITE_EXPIRED', 'INVITE_ALREADY_ACCEPTED', 'INVITE_EMAIL_MISMATCH']
-        .includes(error.message)
+      this.terminal = inviteTerminal(error.message)
       this.failure = errorText(error)
     } finally {
       this.joining = false
@@ -294,8 +300,7 @@ export struct InvitePage {
               .onClick(() => {
                 const id = this.result?.chainId
                 if (!id) return
-                Nav.home('chains', true)
-                Nav.open('chain', id)
+                Nav.replace('chain', id)
               })
           } else {
             Text('接受邀请后，这条链将出现在「我的链」中。').fontSize(15).fontColor(C.muted)

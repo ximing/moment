@@ -1,5 +1,7 @@
 import { C, Header, Nav, api, toast, errorText, confirmAction, context } from '../core/Core'
-import { Message, Thread, Reference, Frame, readConversation } from '../core/Model'
+import { Message, Thread, Reference, Frame, readConversation, questionDraft } from '../core/Model'
+import { shortTime } from '../core/Time'
+import { Avatar } from '../timeline/Cards'
 import { Turn } from '../core/Stream'
 import { pieces, Piece } from '../core/MessageText'
 import { RequestError } from '../core/Session'
@@ -23,6 +25,8 @@ export struct Assistant {
   @State draft: string = ''
   @State busy: boolean = false
   @State problem: string = ''
+  @State unavailable: boolean = false
+  @State loading: boolean = false
   @State phase: string = ''
   private scroller: Scroller = new Scroller()
   private turn?: Turn
@@ -51,7 +55,10 @@ export struct Assistant {
   }
 
   private fail(e: Error): void {
-    if (e instanceof RequestError && e.status === 503) this.problem = '助手还没接上'
+    if (e instanceof RequestError && e.status === 503) {
+      this.unavailable = true
+      this.problem = '助手还没接上'
+    }
     else if (e instanceof RequestError && e.status === 409) this.problem = '这条对话正在回答'
     else this.problem = errorText(e)
   }
@@ -59,6 +66,7 @@ export struct Assistant {
   private async load(): Promise<void> {
     if (this.busy) return
     const gen = ++this.generation
+    this.loading = true
     const current = (): boolean => gen === this.generation
     this.problem = ''
     try {
@@ -71,6 +79,7 @@ export struct Assistant {
       this.messages = data.messages
       if (!this.history && data.messages.length) this.bottom()
     } catch (e) { if (current()) this.fail(e as Error) }
+    finally { if (current()) this.loading = false }
   }
 
   private async select(key: string): Promise<void> {
@@ -78,6 +87,7 @@ export struct Assistant {
     const gen = ++this.generation
     this.problem = ''
     this.selected = key
+    this.loading = !!key
     this.messages = []
     this.history = false
     if (!key) return
@@ -88,13 +98,14 @@ export struct Assistant {
         this.bottom()
       }
     } catch (e) { if (gen === this.generation) this.fail(e as Error) }
+    finally { if (gen === this.generation) this.loading = false }
   }
 
   private async remove(key: string): Promise<void> {
     if (this.busy || !await confirmAction('删除对话','这条对话将无法恢复。')) return
     try {
       await api.delete<void>(path + '/' + key)
-      if (this.history && !this.busy) this.generation++
+      if (this.history && !this.busy) { this.generation++; this.loading = false }
       this.threads = this.threads.filter((t: Thread) => t.id !== key)
       if (this.selected === key) this.select('')
     } catch (e) { this.fail(e as Error) }
@@ -133,14 +144,17 @@ export struct Assistant {
     }
   }
 
-  private async send(): Promise<void> {
-    const text = this.draft.trim()
+  private async send(suggestion: string = ''): Promise<void> {
+    const input = questionDraft(this.draft,suggestion)
+    const text = input.text
+    const restore = this.draft.trim() === text
     if (this.busy || !text) return
     const gen = ++this.generation
     this.busy = true
     this.history = false
     this.phase = '正在想…'
-    this.draft = ''
+    this.draft = input.remaining
+    this.loading = false
     this.problem = ''
     const job = new Turn()
     this.turn = job
@@ -166,13 +180,14 @@ export struct Assistant {
         if (frame.event === 'token' || frame.event === 'done' || frame.event === 'moments') answered = true
         this.applyFrame(frame)
       })
+      if (gen === this.generation && !job.stopped) this.unavailable = false
     } catch (e) {
       if (!job.stopped && gen === this.generation) this.fail(e as Error)
     } finally {
       if (gen === this.generation) {
         if (!answered) {
           this.messages = before
-          if (!this.draft) this.draft = text
+          if (restore && !this.draft) this.draft = text
         }
         this.busy = false
         this.phase = ''
@@ -194,9 +209,17 @@ export struct Assistant {
           })
         }.fontSize(16).lineHeight(25).copyOption(CopyOptions.InApp)
         ForEach(m.moments,(r: Reference) => {
-          Text(r.happenedAt.slice(0,10) + '   ' + (r.content || '查看时刻') + '  ›')
-            .maxLines(3).fontSize(14).fontColor(C.tag).padding(12).backgroundColor(C.fieldBg).borderRadius(12)
-            .textOverflow({overflow: TextOverflow.Ellipsis}).width('100%').onClick(() => Nav.openRelated('moment',r.id))
+          Row({space: 10}) {
+            if (r.author) { Avatar({person: r.author!}) }
+            Column({space: 4}) {
+              Text((r.author ? r.author.nickname + ' · ' : '') + shortTime(r.happenedAt,r.happenedTzOffset ?? 0))
+                .fontSize(13).fontColor(C.muted).maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
+              Text(r.content || '查看时刻').fontSize(15).fontColor(C.ink).lineHeight(22)
+                .maxLines(3).textOverflow({overflow: TextOverflow.Ellipsis})
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.padding(12).backgroundColor(C.fieldBg).borderRadius(12).width('100%')
+            .accessibilityText('打开时刻，' + (r.author?.nickname || '') + ' ' + r.content)
+            .onClick(() => Nav.openRelated('moment',r.id))
         })
       } else {
         Text(m.content).fontSize(16).lineHeight(24).fontColor(C.selectFg).copyOption(CopyOptions.InApp)
@@ -209,7 +232,7 @@ export struct Assistant {
   @Builder
   suggestion(label: string) {
     Text(label + '  ↗').padding(14).fontColor(C.tag).fontSize(15).backgroundColor(C.surface).borderRadius(14)
-      .onClick(() => { this.draft = label; this.send() })
+      .enabled(!this.busy).onClick(() => { this.send(label) })
   }
 
   private title(): string {
@@ -230,6 +253,12 @@ export struct Assistant {
       if (this.history) {
         Button('＋ 新对话').enabled(!this.busy).height(44).fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.select(''))
         List({space: 6}) {
+          if (!this.threads.length && !this.problem) {
+            ListItem() {
+              Text(this.loading ? '正在读取历史…' : '还没有对话').width('100%')
+                .textAlign(TextAlign.Center).padding(24).fontColor(C.muted).fontSize(15)
+            }
+          }
           ForEach(this.threads,(t: Thread) => {
             ListItem() {
               Row() {
@@ -244,7 +273,9 @@ export struct Assistant {
       } else {
         Scroll(this.scroller) {
           Column({space: 12}) {
-            if (!this.messages.length) {
+            if (this.loading && this.selected && !this.messages.length) {
+              LoadingProgress().width(32).height(32).color(C.action)
+            } else if (!this.messages.length) {
               Text('想找哪段回忆？').fontSize(21).fontColor(C.ink).fontWeight(FontWeight.Bold).margin({top: 28,bottom: 12})
               if (this.extra) { this.suggestion('和这条时刻相关的还有哪些') }
               else if (this.routeId) {
@@ -262,7 +293,7 @@ export struct Assistant {
           }.width('100%').padding(14)
         }.width('100%').align(Alignment.Top).layoutWeight(1)
         Row({space: 8}) {
-          TextArea({text: this.draft,placeholder: '问问家里的事'}).layoutWeight(1).fontColor(C.ink)
+          TextArea({text: this.draft,placeholder: this.unavailable ? '助手还没接上' : '问问家里的事'}).layoutWeight(1).fontColor(C.ink)
             .backgroundColor(C.surface).placeholderColor(C.muted).maxLength(2000).maxLines(5)
             .constraintSize({minHeight: 48,maxHeight: 144}).onChange((value: string) => { this.draft = value })
           Button(this.busy ? '停止' : '发送').height(46).backgroundColor(this.busy ? C.danger : C.action)

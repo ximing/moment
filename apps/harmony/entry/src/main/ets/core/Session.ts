@@ -29,6 +29,11 @@ export class RequestError extends Error {
   }
 }
 
+export function transientFailure(e: Error): boolean {
+  if (e instanceof RequestError) return e.status === 408 || e.status === 429 || e.status >= 500
+  return e.message === 'NETWORK_ERROR'
+}
+
 interface ErrorPayload {
   error?: { code?: string; details?: Object }
 }

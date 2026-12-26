@@ -1,19 +1,17 @@
 import { systemShare } from '@kit.ShareKit'
 import { uniformTypeDescriptor } from '@kit.ArkData'
 import { api, C, confirmAction, context, errorText, Header, Nav, toast, WEB } from '../core/Core'
+import { relativeTime } from '../core/Time'
 import { pickImage } from '../compose/Upload'
 import { ChainMark, MemberMark, swatch } from './Identity'
 import {
   Chain, ChainPayload, Trip, validDay, COLORS, ICONS, Invitation, InviteBody, Job, Jobs, Links, Member, MemberRole, NewName,
+  settingsSection, jobsDelay, keepJobsOnFailure, renamedPerson,
   Person, Persons, Profile, PublicLink, canManageLink, linkStatus, roleTitle, sections, sectionTitle, shareBody, Tag, Tags, Transfer
 } from './ChainModel'
 
 function expired(expiresAt: string | null): boolean {
   return expiresAt !== null && Date.parse(expiresAt) <= Date.now()
-}
-
-function dateLabel(iso: string): string {
-  return new Date(iso).toLocaleDateString()
 }
 
 @Component
@@ -37,7 +35,7 @@ export struct SettingsPage {
   @Prop section: string = ''
   @StorageProp('revision') @Watch('reload') revision: number = 0
   @State chain: Chain | undefined = undefined
-  @StorageProp('foreground') @Watch('schedulePoll') foreground: boolean = true
+  @StorageProp('foreground') @Watch('visibilityChanged') foreground: boolean = true
   @State current: string = ''
   @State loading: boolean = true
   @State saving: boolean = false
@@ -126,6 +124,24 @@ export struct SettingsPage {
     this.icon = chain.icon ?? ''
   }
 
+  private syncChain(chain: Chain): void {
+    // A former owner's unsaved draft must not become the read-only profile.
+    const roleChanged = this.chain?.myRole !== chain.myRole
+    if (roleChanged || chain.myRole !== 'owner') this.stageProfile(chain)
+    if (roleChanged) {
+      this.generated = ''
+      this.email = ''
+      this.editingId = ''
+    }
+    this.chain = chain
+    this.current = settingsSection(chain.myRole, this.current)
+    if (!this.owner()) {
+      this.invitations = []
+      this.links = []
+      this.jobs = []
+    }
+  }
+
   private async reload(): Promise<void> {
     if (!this.active) return
     const serial = ++this.serial
@@ -135,15 +151,7 @@ export struct SettingsPage {
     try {
       const chain = await api.get<Chain>(this.path())
       if (serial !== this.serial) return
-      if (!this.chain || this.chain.myRole !== chain.myRole) this.stageProfile(chain)
-      this.chain = chain
-      const allowed = sections(chain.myRole)
-      if (!allowed.includes(this.current)) this.current = allowed[0]
-      if (!this.owner()) {
-        this.invitations = []
-        this.links = []
-        this.jobs = []
-      }
+      this.syncChain(chain)
       await this.loadSection()
     } catch (e) {
       if (serial !== this.serial) return
@@ -158,12 +166,17 @@ export struct SettingsPage {
     this.timer = -1
   }
 
-  private schedulePoll(): void {
+  private visibilityChanged(): void {
+    this.schedulePoll(true)
+  }
+
+  private schedulePoll(resumed: boolean = false): void {
     this.stopPolling()
-    if (!this.active || !this.foreground || !this.visible || !this.owner()) return
+    const visible = this.active && this.foreground && this.visible && !this.loading
     if (this.current === 'jobs') {
-      this.timer = setTimeout(() => { this.loadSection(true) }, 10000)
-    } else if (this.current === 'share') {
+      const delay = jobsDelay(this.chain?.myRole ?? '', visible, resumed)
+      if (delay >= 0) this.timer = setTimeout(() => { this.loadSection(true) }, delay)
+    } else if (visible && this.owner() && this.current === 'share') {
       // Refresh the on-screen label at the next expiry without polling the API.
       this.linkTime = Date.now()
       let next = Infinity
@@ -183,8 +196,10 @@ export struct SettingsPage {
     const serial = ++this.serial
     const path = this.path()
     this.stopPolling()
-    if (!quiet) this.loading = true
-    this.failure = ''
+    if (!quiet) {
+      this.loading = true
+      this.failure = ''
+    }
     try {
       switch (this.current) {
         case 'members': {
@@ -204,7 +219,10 @@ export struct SettingsPage {
         }
         case 'jobs': {
           const jobs = await api.get<Jobs>(path + '/jobs')
-          if (serial === this.serial) this.jobs = jobs.jobs
+          if (serial === this.serial) {
+            this.jobs = jobs.jobs
+            this.failure = ''
+          }
           break
         }
         case 'tags': {
@@ -219,7 +237,18 @@ export struct SettingsPage {
         }
       }
     } catch (e) {
-      if (serial === this.serial) this.failure = errorText(e as Error)
+      if (serial !== this.serial) return
+      const error = e as Error
+      if (this.current === 'jobs' && !keepJobsOnFailure(this.chain.myRole, error.message)) {
+        this.jobs = []
+        // Refresh membership once after a background poll loses access.
+        if (quiet) {
+          this.reload()
+          return
+        }
+        this.chain = undefined
+      }
+      this.failure = errorText(error)
     } finally {
       if (serial === this.serial) {
         this.loading = false
@@ -354,9 +383,7 @@ export struct SettingsPage {
       if (!await confirmAction('转让时光链', '把主理人转让给「' + member.nickname + '」？转让后你将成为编辑。', '转让')) return
       await this.apply(async () => {
         const body: Transfer = { userId: member.userId }
-        this.chain = await api.post<Chain>(this.path() + '/transfer', body)
-        this.invitations = []
-        this.links = []
+        this.syncChain(await api.post<Chain>(this.path() + '/transfer', body))
       }, true)
     } else if (operation === 'remove') {
       if (!await confirmAction('移出成员', '将「' + member.nickname + '」移出这条链？', '移出')) return
@@ -420,8 +447,13 @@ export struct SettingsPage {
   }
 
   private async saveName(person: boolean, edit: boolean): Promise<void> {
-    const name = (edit ? this.rename : (person ? this.personName : this.tagName)).trim()
-    if (!name) return
+    if (!this.active || this.saving || this.loading) return
+    const name = edit ? renamedPerson(this.persons, this.editingId, this.rename) :
+      (person ? this.personName : this.tagName).trim()
+    if (!name) {
+      if (edit) this.editingId = ''
+      return
+    }
     const body: NewName = { name: name }
     await this.apply(async () => {
       if (edit) {
@@ -433,6 +465,12 @@ export struct SettingsPage {
         else this.tagName = ''
       }
     }, true)
+  }
+
+  private editPerson(person: Person): void {
+    if (this.saving) return
+    this.rename = person.name
+    this.editingId = person.id
   }
 
   private async deleteName(id: string, name: string, person: boolean): Promise<void> {
@@ -610,7 +648,7 @@ export struct SettingsPage {
       ForEach(this.invitations, (invite: Invitation) => {
         Column({ space: 4 }) {
           Text((invite.email || '链接邀请') + ' · ' + roleTitle(invite.role)).fontSize(16).fontColor(C.ink)
-          this.hint(dateLabel(invite.createdAt) + ' · ' +
+          this.hint(relativeTime(invite.createdAt) + ' · ' +
             (invite.acceptedAt ? '已接受' : expired(invite.expiresAt) ? '已过期' : '待接受'))
           if (!invite.acceptedAt) {
             Row() {
@@ -641,7 +679,7 @@ export struct SettingsPage {
     ForEach(this.links, (link: PublicLink) => {
       Column({ space: 4 }) {
         Text(WEB + '/share/' + link.token.slice(0, 8) + '…').fontSize(15).fontColor(C.ink)
-        Text(dateLabel(link.createdAt) + ' · ' + linkStatus(link, this.linkTime))
+        Text(relativeTime(link.createdAt) + ' · ' + linkStatus(link, this.linkTime))
           .fontSize(13).fontColor(C.muted).lineHeight(20)
         if (canManageLink(this.chain?.myRole ?? '', link)) {
           Row() {
@@ -676,18 +714,31 @@ export struct SettingsPage {
         Row() {
           if (this.editingId === item.id) {
             TextInput({ text: this.rename }).layoutWeight(1).height(44).fontColor(C.ink).backgroundColor(C.fieldBg)
-              .maxLength(50).onChange((value: string) => { this.rename = value })
-            this.action('保存', false, () => this.saveName(true, true))
-            this.action('取消', false, () => { this.editingId = '' })
+              .maxLength(50).defaultFocus(true).enableKeyboardOnFocus(true).enterKeyType(EnterKeyType.Done)
+              .id('rename-person-' + item.id)
+              .onAreaChange((old: Area, area: Area) => {
+                if (Number(old.width) > 0 || Number(area.width) <= 0 || this.editingId !== item.id) return
+                try { this.getUIContext().getFocusController().requestFocus('rename-person-' + item.id) } catch {}
+              })
+              .onChange((value: string) => { this.rename = value }).onSubmit(() => this.saveName(true, true))
+            Button('保存').height(44).fontSize(14).padding({ left: 8, right: 8 }).focusOnTouch(true)
+              .fontColor(C.tag).backgroundColor(Color.Transparent).onClick(() => this.saveName(true, true))
+            Button('取消').height(44).fontSize(14).padding({ left: 8, right: 8 }).focusOnTouch(true)
+              .fontColor(C.tag).backgroundColor(Color.Transparent).onClick(() => { this.editingId = '' })
           } else {
             Text(item.name).fontSize(16).fontColor(C.ink).layoutWeight(1)
-            this.action('改名', false, () => {
-              this.editingId = item.id
-              this.rename = item.name
-            })
+              .onClick(() => this.editPerson(item))
+            this.action('改名', false, () => this.editPerson(item))
             this.action('去掉', true, () => this.deleteName(item.id, item.name, true))
           }
         }.width('100%').padding(10).backgroundColor(C.surface).borderRadius(12)
+          // Save when focus leaves the row, allowing Cancel to take focus within the group first.
+          .focusScopeId('person-row-' + item.id, true)
+          .onBlur(() => {
+            if (this.editingId === item.id && this.current === 'people' && this.foreground && this.visible) {
+              this.saveName(true, true)
+            }
+          })
       }, (item: Person) => item.id + item.name)
     } else {
       ForEach(this.tags, (tag: Tag) => {
@@ -738,9 +789,10 @@ export struct SettingsPage {
           if (this.failure) {
             Text(this.failure).fontColor(C.danger).fontSize(15)
             Button('重试').height(44).fontColor(C.ink).backgroundColor(C.secondaryBg).onClick(() => this.reload())
-          } else if (this.loading) {
+          }
+          if (this.loading) {
             LoadingProgress().color(C.action).width(32).height(32).alignSelf(ItemAlign.Center)
-          } else if (this.chain) {
+          } else if (this.chain && (!this.failure || (this.current === 'jobs' && this.jobs.length > 0))) {
             if (this.current === 'profile') {
               this.profile()
             } else if (this.current === 'members') {
@@ -766,7 +818,7 @@ export struct SettingsPage {
     }.width('100%').height('100%').backgroundColor(C.bg)
     .onVisibleAreaChange([0], (visible: boolean) => {
       this.visible = visible
-      this.schedulePoll()
+      this.visibilityChanged()
     })
   }
 }
