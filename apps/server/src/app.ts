@@ -5,6 +5,7 @@ import helmet from "helmet";
 import { useContainer, useExpressServer } from "routing-controllers";
 import { Container } from "typedi";
 import { AccessTokenController } from "./auth/access-token.controller.js";
+import { OidcController } from "./auth/oidc.controller.js";
 import { AuthController } from "./auth/auth.controller.js";
 import {
   authorizationChecker,
@@ -57,6 +58,8 @@ export function createApp(): express.Express {
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
 
+  app.use("/api/auth/oidc/start", authRateLimiter);
+  app.use("/api/auth/oidc/mobile-exchange", authRateLimiter);
   app.use("/api/auth/login", loginRateLimiter);
   app.use("/api/auth/register", authRateLimiter);
   // 改密校验旧密码，同 register 档限流防在线爆破
@@ -80,6 +83,7 @@ export function createApp(): express.Express {
     controllers: [
       HealthController,
       AuthController,
+      OidcController,
       AccessTokenController,
       ChainsController,
       InvitesController,

@@ -16,6 +16,13 @@ export const loginInputSchema = z.object({
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
 
+export const mobileExchangeInputSchema = z.object({
+  verifier: z.string().regex(/^[a-f0-9]{64}$/),
+  code: z.string().regex(/^\d{8}$/),
+  localPassword: z.string().min(1).max(72).optional(),
+});
+export type MobileExchangeInput = z.infer<typeof mobileExchangeInputSchema>;
+
 export const refreshInputSchema = z.object({
   refreshToken: z.string().min(1),
 });

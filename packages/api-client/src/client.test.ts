@@ -797,3 +797,10 @@ test("reverseGeocode：POST /api/geocode/reverse", async () => {
   assert.equal(calls[0]!.url, "http://x/api/geocode/reverse");
   assert.deepEqual(calls[0]!.body, { lat: 39.9042, lng: 116.4074 });
 });
+
+test("exchangeMobile uses the one-time code endpoint", async () => {
+  const { client, calls } = harness();
+  const proof = { code: "12345678", verifier: "a".repeat(64) };
+  await client.exchangeMobile(proof);
+  assert.deepEqual(calls, [{method: "POST", url: "http://x/api/auth/oidc/mobile-exchange", body:proof}]);
+});

@@ -81,6 +81,10 @@ export class AuthService {
     return this.buildAuthResponse(user);
   }
 
+  async mobileSession(userId: string): Promise<AuthResponse> {
+    return this.buildAuthResponse(await this.getUserEntity(userId));
+  }
+
   async refresh(raw: string): Promise<AuthResponse> {
     const { userId, refreshToken } = await this.tokens.rotateRefreshToken(raw);
     const user = await this.getUserEntity(userId);

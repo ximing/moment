@@ -1,4 +1,5 @@
 export * from "./schema/users.js";
+export * from "./schema/oidc-identities.js";
 export * from "./schema/refresh-tokens.js";
 export * from "./schema/access-tokens.js";
 export * from "./schema/chains.js";

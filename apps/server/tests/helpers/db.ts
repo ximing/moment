@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { db, pool } from "../../src/db/index.js";
 import {
   accessTokens,
+  oidcIdentities,
   agentMessages,
   agentThreads,
   chainInvites,
@@ -92,6 +93,7 @@ export async function resetDb(): Promise<void> {
     await db.delete(templates).where(eq(templates.scope, "user"));
     await db.delete(refreshTokens);
     await db.delete(accessTokens);
+    await db.delete(oidcIdentities);
     await db.delete(users);
   });
 }

@@ -20,6 +20,7 @@ import type {
   InviteDto,
   InviteRole,
   LoginInput,
+  MobileExchangeInput,
   MediaCompleteResponse,
   MediaPartsResponse,
   MediaPresignInput,
@@ -84,6 +85,7 @@ export type CreateMomentInput = ZodInput<typeof createMomentInputSchema>;
 
 export interface MomentClient {
   register(input: RegisterInput): Promise<AuthResponse>;
+  exchangeMobile(input: MobileExchangeInput): Promise<AuthResponse>;
   login(input: LoginInput): Promise<AuthResponse>;
   logout(refreshToken: string): Promise<void>;
   me(): Promise<UserProfile>;
@@ -271,6 +273,12 @@ export function createMomentClient(options: MomentClientOptions): MomentClient {
       }),
     login: (input) =>
       http.request("/api/auth/login", {
+        method: "POST",
+        body: input,
+        skipAuthRefresh: true,
+      }),
+    exchangeMobile: (input) =>
+      http.request("/api/auth/oidc/mobile-exchange", {
         method: "POST",
         body: input,
         skipAuthRefresh: true,
