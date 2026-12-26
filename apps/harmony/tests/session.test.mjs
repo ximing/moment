@@ -300,3 +300,18 @@ test('vault codec enforces the 1024-byte AssetStore secret cap via transparent U
   assert.equal(entries.size, 0)
   assert.equal(readVaultValue(slot, codec, base), '')
 })
+
+test('a local password is only submitted after explicit confirmation of linking', async () => {
+  const {api,state} = setup(async (method,path,token,body) => {
+    assert.equal(path,'/api/auth/oidc/mobile-exchange')
+    assert.equal(token,'')
+    if (!body.localPassword) throw new RequestError(409,'OIDC_LINK_REQUIRED')
+    return make('A')
+  })
+  await assert.rejects(api.exchangeSignIn('01234567','v',''),/OIDC_LINK_REQUIRED/)
+  assert.equal(api.userId,'')
+  assert.deepEqual(state.log[0].body,{code:'01234567',verifier:'v'})
+  await api.exchangeSignIn('01234567','v','password')
+  assert.equal(api.userId,'A')
+  assert.equal(state.log[1].body.localPassword,'password')
+})

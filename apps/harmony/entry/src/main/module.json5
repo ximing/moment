@@ -9,6 +9,7 @@
       "startWindowIcon": "$media:logo", "startWindowBackground": "$color:bg",
       "exported": true, "continuable": true, "launchType": "singleton", "orientation": "auto_rotation_restricted",
       "skills": [
+        { "actions": ["ohos.want.action.viewData", ""], "uris": [{ "scheme": "moment", "host": "auth", "path": "callback" }] },
         { "actions": ["action.ohos.push.listener"] },
         { "actions": ["plus.aimo.moment.PUSH_OPEN"] },
         { "actions": ["ohos.want.action.sendData"], "uris": [

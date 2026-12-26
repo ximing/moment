@@ -1,3 +1,4 @@
+import { callbackPrefix } from '../core/LoginAttempt'
 import { UIAbility, Want, AbilityConstant, wantConstant } from '@kit.AbilityKit'
 import { push } from '../push/Push'
 import { receiveCompose, exportCompose } from '../compose/Bridge'
@@ -24,6 +25,10 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void { AppStorage.setOrCreate('foreground',false) }
 
   private receive(want: Want, launch: AbilityConstant.LaunchParam): void {
+    if (want.uri?.startsWith(callbackPrefix)) {
+      AppStorage.setOrCreate('oidc.return', want.uri)
+      return
+    }
     if (receiveCompose(want, launch.launchReason === AbilityConstant.LaunchReason.CONTINUATION)) return
     if (push.capture(want)) return
     const link = widgetLinkFromWant(want.parameters as Record<string, Object> | undefined) || want.uri

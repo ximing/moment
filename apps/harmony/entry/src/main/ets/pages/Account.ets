@@ -1,3 +1,6 @@
+import { common } from '@kit.AbilityKit'
+import { cancelSignIn, openSignIn, pendingVerifier } from '../core/UnifiedLogin'
+import { browserCode } from '../core/LoginAttempt'
 import { StoreUpdate } from '../core/Update'
 import { bundleManager, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
@@ -96,6 +99,91 @@ export struct Login {
   @State problem: string = ''
   @StorageProp('incoming') incoming: string = ''
 
+  @StorageLink('oidc.return') @Watch('receiveSignIn') callback: string = ''
+  @State private pending: boolean = false
+  @State private pin: string = ''
+  @State private linking: boolean = false
+  @State private linkPassword: string = ''
+
+  aboutToAppear(): void {
+    try {
+      this.pending = !!pendingVerifier()
+      this.receiveSignIn()
+    } catch (err) { this.problem = (err as Error).message }
+  }
+
+  private resetSignIn(): void {
+    if (this.busy) return
+    try { cancelSignIn() } catch (err) { this.problem = (err as Error).message; return }
+    this.pin = ''
+    this.pending = false
+    this.problem = ''
+    this.linking = false
+    this.linkPassword = ''
+  }
+
+  private enterPin(value: string): void {
+    if (this.busy || !this.pending) return
+    this.pin = value.replace(/[^0-9]/g, '')
+    if (this.pin.length === 8) this.unified(this.pin)
+  }
+
+  private receiveSignIn(): void {
+    if (!this.callback || this.busy) return
+    const code = browserCode(this.callback)
+    this.callback = ''
+    // Only the user's confirmation button may submit the existing account password.
+    if (!this.pending || this.linking) return
+    if (!code) {
+      this.resetSignIn()
+      this.problem = '统一登录未完成，请重试'
+      return
+    }
+    this.pin = code
+    this.unified(code)
+  }
+
+  private async unified(code: string): Promise<void> {
+    if (this.busy || this.registering) return
+    this.busy = true
+    this.problem = ''
+    this.password = ''
+    try {
+      if (!code) {
+        await openSignIn(this.getUIContext().getHostContext() as common.UIAbilityContext)
+        this.pending = true
+      } else {
+        const verifier = pendingVerifier()
+        if (!verifier) {
+          this.pending = false
+          this.problem = '登录请求已过期，请重新登录'
+          return
+        }
+        await api.exchangeSignIn(code, verifier, this.linking ? this.linkPassword : '')
+        try { cancelSignIn() } catch { /* The server has already consumed this code. */ }
+        this.pending = false
+        this.pin = ''
+      }
+    } catch (err) {
+      if ((err as Error).message === 'OIDC_LINK_REQUIRED') {
+        this.linking = true
+        return
+      }
+      if (this.linking) {
+        this.linkPassword = ''
+        this.linking = false
+        this.pending = false
+        try { cancelSignIn() } catch {}
+        this.problem = '未能确认原账号，请重新登录并核对原时刻密码'
+        return
+      }
+      this.problem = code ? '登录码无效、已过期或连接失败，请重新登录' : (err as Error).message
+    } finally {
+      this.busy = false
+      this.receiveSignIn()
+    }
+  }
+
   private async submit(): Promise<void> {
     if (this.busy) return
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.email.trim())) { this.problem = '请输入有效的邮箱'; return }
@@ -131,18 +219,40 @@ export struct Login {
         Text(this.composeRequest ? '登录后确认导入，内容不会自动发布' : '登录后继续打开链接')
           .fontSize(13).fontColor(C.accent).width('100%')
       }
-      if (this.registering) { Field({label: '昵称',value: $nickname}) }
-      Field({label: '邮箱',value: $email,mail: true})
-      Field({label: this.registering ? '密码（8–72 位）' : '密码',value: $password,password: true})
-      if (this.problem) { Text(this.problem).fontSize(13).fontColor(C.danger).width('100%') }
-      Column({space: 4}) {
-        Button(this.busy ? '请稍候…' : this.registering ? '注册' : '登录')
-          .width('100%').height(46).fontSize(16).fontWeight(FontWeight.Medium)
-          .backgroundColor(C.action).fontColor(C.actionFg).onClick(() => this.submit())
-        Button(this.registering ? '已有账号？登录' : '没有账号？注册').fontSize(14).height(44)
-          .backgroundColor(Color.Transparent).fontColor(C.accent)
-          .onClick(() => { this.registering = !this.registering })
-      }.margin({top: 6})
+      if (this.pending) {
+        if (this.linking) {
+          Text('已有同邮箱的时刻账号。首次关联需确认原时刻密码，之后可直接使用统一账号登录。')
+            .fontSize(14).fontColor(C.muted)
+          Field({label: '原时刻密码',value: $linkPassword,password: true})
+        } else {
+          Text('登录后请从浏览器返回时刻。无法跳转时，请在 90 秒内输入登录码。').fontSize(14).fontColor(C.muted)
+          TextInput({ text: this.pin, placeholder: '8 位登录码' }).type(InputType.Number).maxLength(8)
+            .height(46).fontSize(15).backgroundColor(C.fieldBg).fontColor(C.ink)
+            .enabled(!this.busy).onChange((value: string) => this.enterPin(value))
+        }
+        if (this.problem) { Text(this.problem).fontSize(13).fontColor(C.danger).width('100%') }
+        Button(this.linking ? '确认关联并登录' : '完成登录').width('100%').height(46)
+          .backgroundColor(C.action).fontColor(C.actionFg).enabled(this.pin.length === 8 && (!this.linking || !!this.linkPassword))
+          .onClick(() => this.unified(this.pin))
+        Button('返回登录页').fontColor(C.accent).backgroundColor(Color.Transparent).onClick(() => this.resetSignIn())
+      } else {
+        if (!this.registering) {
+          Button('使用统一账号登录').width('100%').height(46).fontSize(16).fontWeight(FontWeight.Medium)
+            .backgroundColor(C.action).fontColor(C.actionFg).onClick(() => this.unified(''))
+        }
+        if (this.registering) { Field({label: '昵称',value: $nickname}) }
+        Field({label: '邮箱',value: $email,mail: true})
+        Field({label: this.registering ? '密码（8–72 位）' : '密码',value: $password,password: true})
+        if (this.problem) { Text(this.problem).fontSize(13).fontColor(C.danger).width('100%') }
+        Column({space: 4}) {
+          Button(this.busy ? '请稍候…' : this.registering ? '注册' : '邮箱登录')
+            .width('100%').height(46).fontSize(16).fontWeight(FontWeight.Medium)
+            .backgroundColor(this.registering ? C.action : C.fieldBg).fontColor(this.registering ? C.actionFg : C.accent).onClick(() => this.submit())
+          Button(this.registering ? '已有账号？登录' : '没有账号？注册').fontSize(14).height(44)
+            .backgroundColor(Color.Transparent).fontColor(C.accent)
+            .onClick(() => { this.registering = !this.registering })
+        }.margin({top: 6})
+      }
     }.width('100%').constraintSize({maxWidth: 336}).enabled(!this.busy)
   }
 

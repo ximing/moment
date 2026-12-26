@@ -37,7 +37,7 @@
 
 | 入口 | 已接入的行为 |
 | --- | --- |
-| [账号和我](entry/src/main/ets/pages/Account.ets) | 邮箱注册、登录、头像、昵称、修改密码、退出、跟随系统与浅深主题。发现新版后可选「稍后」，在「我」中再次查看。下载与安装交给[华为应用市场](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/store-updatemanager/) |
+| [账号和我](entry/src/main/ets/pages/Account.ets) | 统一账号登录、邮箱注册和登录、头像、昵称、修改密码、退出、跟随系统与浅深主题。发现新版后可选「稍后」，在「我」中再次查看。下载与安装交给[华为应用市场](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/store-updatemanager/) |
 | [时刻流与搜索](entry/src/main/ets/timeline/Timeline.ets) | 链、标签、人物和地点筛选，事件与发布时间排序，分页、刷新、自然语言搜索、那年今日与月度回顾。清除筛选保留排序，搜索翻页保留首屏摘要。同一筛选下刷新遇到临时故障时保留已加载内容并提供重试，切换条件或失去权限后清空旧结果 |
 | [链和设置](entry/src/main/ets/chains/) | 选择官方模板、排序、外观、宝宝生日、行程、成员角色与转让、邀请、只读分享、标签、人物、处理任务、退出与删除。接受邀请后直接进入时光链。主理人可发送或吊销已过期的链接，发送不会延长有效期 |
 | [模板视图](entry/src/main/ets/timeline/Views.ets) | 链首页显示协作者头像，搜索常驻，视图切换栏吸顶。支持成长曲线、里程碑、足迹地图、心情与行程分章。地图服务不可用时可通过位置列表进入详情 |
@@ -46,7 +46,7 @@
 | [通知](entry/src/main/ets/pages/Inbox.ets) | 前台每 30 秒轮询，未读数、分页、单条和全部已读、目标跳转。可在「我」中选择启用 [Push Kit 系统通知](PUSH.md)，站内消息仍独立工作 |
 | [问问时刻](entry/src/main/ets/pages/Assistant.ets) | 上下文提问、历史记录、新对话、删除、流式回答、停止、引用和导航。引用卡显示作者和记录当地时间。发送推荐问题时保留输入框里未发送的文字。重新打开会刷新所选对话，正在生成的回答会继续。邀请页面不提供入口 |
 
-[会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。登录凭据只交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。应用标志、历史表情和模板图标沿用共享资源。共享资源变更后运行 `node scripts/resources.mjs`，同步标志、历史表情映射、模板图标和 Markdown 解析器。
+[会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。统一账号在系统浏览器认证。若未跳回时刻，可手动切回并在 90 秒内输入 8 位登录码。首次关联同邮箱的未验证账号需要输入原时刻密码。应用只将时刻的登录凭据交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。应用标志、历史表情和模板图标沿用共享资源。共享资源变更后运行 `node scripts/resources.mjs`，同步标志、历史表情映射、模板图标和 Markdown 解析器。
 
 ### 编辑时的数据保护
 

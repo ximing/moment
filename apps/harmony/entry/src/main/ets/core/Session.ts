@@ -141,6 +141,14 @@ export class Session {
     this.publish(clean.user)
   }
 
+  async exchangeSignIn(code: string, verifier: string, localPassword: string): Promise<void> {
+    const body: Record<string, string> = { code: code, verifier: verifier }
+    if (localPassword) body.localPassword = localPassword
+    const version = ++this.generation
+    const raw = await this.send('POST', '/api/auth/oidc/mobile-exchange', '', body)
+    if (version === this.generation) this.save(JSON.parse(raw) as Auth)
+  }
+
   async login(email: string, password: string, nickname?: string): Promise<void> {
     const body: Record<string,string> = { email: email.trim().toLowerCase(), password: password }
     if (nickname !== undefined) body.nickname = nickname.trim()
