@@ -1,0 +1,120 @@
+name: Build HarmonyOS Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Publish the current HarmonyOS version as a separate prerelease (main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmony-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    env:
+      CLI_SHA256: d04ec03c1d4bf9418b1419e1a411933e42a0366b81537c47123a55ec8b3f678c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Test HarmonyOS client
+        working-directory: apps/harmony
+        run: node --test tests/*.test.mjs
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Cache the pinned Linux CLI archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/harmony-cli.zip
+          key: harmony-cli-linux-x64-${{ env.CLI_SHA256 }}
+      - name: Verify and extract Command Line Tools 6.0.2.650 (API 22)
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          # Public mirror of Huawei's archive. Validate the same digest on cache hits.
+          if [[ ! -f harmony-cli.zip ]]; then
+            curl --fail --location --show-error --silent --retry 3 --connect-timeout 30 --max-time 600 \
+              --output harmony-cli.zip \
+              https://huggingface.co/doyodia/command-line-tools-for-hmos/resolve/c380e9aa36c1444684764cb61f7cfa808e06d34e/commandline-tools-linux-x64-6.0.2.650.zip
+          fi
+          echo "$CLI_SHA256  harmony-cli.zip" | sha256sum --check -
+          unzip -q harmony-cli.zip
+          test -x command-line-tools/bin/hvigorw
+          echo "HARMONY_CLI_HOME=$PWD/command-line-tools" >> "$GITHUB_ENV"
+      - name: Build and validate the release APP and HAP
+        id: package
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: bash apps/harmony/scripts/build-release.sh "$RELEASE_TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: moment-harmony
+          path: apps/harmony/build/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: github.event_name == 'release' || (inputs.prerelease && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: moment-harmony
+      - name: Attach only the checked files to the matching release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          base="moment-harmony-$VERSION-unsigned"
+          assets=("$base.hap" "$base.app.zip" "$base.sha256")
+          sha256sum --strict --check "$base.sha256"
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            tag="$RELEASE_TAG"
+            [[ "$tag" == "v$VERSION" || "$tag" == "$VERSION" ]]
+          else
+            tag="harmony-v$VERSION"
+          fi
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            # Never replace binaries on a release for a different source revision.
+            [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]] || {
+              echo "::error::Tag $tag points to another commit. Bump the HarmonyOS version first."
+              exit 1
+            }
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+            if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+              echo "::error::Tag $tag already exists without a release."
+              exit 1
+            fi
+            gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "时刻 · HarmonyOS $VERSION" \
+              --notes "鸿蒙原生版，支持手机、平板与折叠屏。包含未签名的 Release HAP、APP 压缩包及 SHA-256 校验文件。安装前需使用与包名和设备匹配的证书及 Profile 签名。详见 [构建与签名](https://github.com/$GH_REPO/blob/$GITHUB_SHA/apps/harmony/README.md#构建与签名)。"
+          fi
+          gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

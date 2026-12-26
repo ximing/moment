@@ -81,6 +81,16 @@ BUILD_MODE=release node scripts/check-hap.mjs
 
 仓库未包含签名。未签名 HAP 无法直接安装。首次装机请在 DevEco Studio 的 Project Structure → Signing Configs 配置与包名、设备相匹配的[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)。签名材料和本机路径只在本机维护。如需地图底图，核对应用在华为侧的 [Map Kit](https://developer.huawei.com/consumer/en/doc/harmonyOS-guides/map-presenting/) 配置。系统对 HTTPS 邀请链接的分发依赖域名关联，也支持粘贴邀请链接或通过 `moment://invites/<token>` 进入确认页。`moment://chains/<id>/settings` 和 `moment://chains/<id>/recaps/YYYY-MM` 分别打开链设置和月度回顾。录音或上传阻止跳转时，页面保留「打开」和「忽略」选项。
 
+## GitHub 构建与发布
+
+[Build HarmonyOS Release](https://github.com/ximing/moment/actions/workflows/harmony-release.yml) 使用 Ubuntu、JDK 17 和 API 22 的 [Command Line Tools](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-command-line-building-app/)。[工作流](../../.github/workflows/harmony-release.yml) 从固定版本的公开镜像获取工具包，每次解压前校验 SHA-256。构建任务只有仓库读取权限。发布任务在新的 runner 上下载已检查的构件，无需检出工程或接触签名材料。
+
+- 在 GitHub 发布普通版本（例如 `v1.2.3`）时，从对应标签构建并将附件上传到同一 Release。主版本、次版本和补丁版本换算为 `major × 10000 + minor × 100 + patch`，次版本和补丁版本各为 0–99。版本号只在临时工程中修改。
+- 在 Actions 里选择 Run workflow，默认仅构建并保留 14 天的构件。在 `main` 勾选 `prerelease` 可单独发布 `harmony-v<versionName>` 预发布版，使用 [AppScope/app.json5](AppScope/app.json5) 中的版本。它不改变最新正式版。已发布的同名标签必须指向本次提交，换提交时需先递增鸿蒙版本号和版本码。
+- 附件包含未签名的 `.hap`、包含原始 `.app` 的 `.app.zip` 和 `.sha256`。HAP 从 APP 中提取，已检查包名、版本、设备类型、权限和测试入口。下载三个文件到同一目录，执行 `shasum -a 256 -c moment-harmony-*-unsigned.sha256`。未签名包需自行签名后安装。
+
+本地可在本目录执行 `bash scripts/build-release.sh`，或附加正式标签以复现版本注入。默认使用 DevEco Studio，也可以将 `HARMONY_CLI_HOME` 指向含有 `bin/hvigorw` 和 `sdk` 的 command-line-tools 目录。产物保存在 `build/release/`。
+
 ## 测试与预览
 
 本地脚本使用 Node 22.18 或更新版本。先在仓库根目录运行 `pnpm --filter '@moment/app^...' build` 生成共享包，再进入本目录。单独运行 `tests/*.test.mjs` 不需要编译共享包。
