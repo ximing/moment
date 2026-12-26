@@ -91,7 +91,10 @@ export async function runOutboxBatch(deps: ProcessorDeps = {}): Promise<OutboxBa
       continue;
     }
     try {
-      await handler(row.payload as Record<string, unknown>, { push });
+      const payload = row.payload as Record<string, unknown>;
+      // Fanout may already have committed its inbox rows + channel jobs before a worker crash.
+      // Do not regenerate a recap or insert a second invitation on lease recovery.
+      if (payload?._pushJobsQueued !== row.id) await handler(payload, { push, outboxId: row.id });
       await db
         .update(outbox)
         .set({ status: 'done', processedAt: now(), nextRetryAt: null, lastError: null })

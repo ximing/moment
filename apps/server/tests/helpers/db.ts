@@ -15,6 +15,7 @@ import {
   notifications,
   outbox,
   persons,
+  harmonyPushTokens,
   pushTokens,
   reactions,
   recaps,
@@ -68,6 +69,7 @@ export async function resetDb(): Promise<void> {
   await withConnRetry(async () => {
     await db.delete(agentMessages);
     await db.delete(agentThreads);
+    await db.delete(harmonyPushTokens);
     await db.delete(pushTokens);
     await db.delete(notifications);
     await db.delete(reactions);

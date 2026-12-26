@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const ide = process.env.DEVECO_HOME || '/Applications/DevEco-Studio.app/Contents'
 const binary = join(ide, 'sdk/default/openharmony/previewer/common/bin/Previewer')
 const [screen = 'app', output = 'preview.jpg', ...sizes] = process.argv.slice(2)
+const timeline = screen === 'timeline' ? await import('../tests/timeline-preview.mjs') : null
 const folder = mkdtempSync(join(tmpdir(), 'moment-preview-'))
 const read = path => readFileSync(path, 'utf8')
 
@@ -74,7 +75,9 @@ async function frame(base, vp, height, file) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     if (!image) throw new Error('No frame received. See ' + folder)
-    if (['resize','related','tabs','discard'].includes(screen)) {
+    if (timeline) {
+      await timeline.capture(vp, () => read(join(folder, 'preview-' + vp + '.log')), () => image, file)
+    } else if (['resize','related','tabs','discard'].includes(screen)) {
       if (screen === 'resize') assert.equal(vp, 840)
       let last
       const steps = screen === 'resize' ? ['outer', 'inner', 'split', 'outer-again'] :
@@ -105,10 +108,21 @@ async function frame(base, vp, height, file) {
 const app = screen === 'app' ? root : testProject()
 if (screen !== 'app') {
   const { seed } = await import('../tests/preview-data.mjs')
-  seed(app, screen)
+  seed(app, timeline ? 'feed' : screen)
+  timeline?.install(app)
+  if (screen === 'device') (await import('../tests/device-share.mjs')).install(app)
   execFileSync('bash', ['scripts/build.sh'], { cwd: app, env: { ...process.env, BUILD_MODE: 'debug' } })
 }
-const specs = sizes.length ? sizes : [screen === 'resize' ? '840x780' : '360x780']
+// A device fixture is installed only on the designated test device, with a
+// temporary signing step outside the project. Keep it separate from real artifacts.
+if (screen === 'device') {
+  assert.ok(output.endsWith('-fixture.hap') && resolve(output).startsWith('/private/tmp/'))
+  cpSync(join(app, 'build/artifacts/moment-debug-unsigned.hap'), output)
+  rmSync(folder, {recursive:true, force:true})
+  console.log('Offline device fixture prepared', output)
+  process.exit(0)
+}
+const specs = sizes.length ? sizes : timeline?.sizes ?? [screen === 'resize' ? '840x780' : '360x780']
 for (const spec of specs) {
   const [vp, height] = spec.split('x').map(Number)
   const file = specs.length > 1 ? output.replace(/\.jpg$/, '-' + spec + '.jpg') : output

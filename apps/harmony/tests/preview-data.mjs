@@ -38,12 +38,13 @@ export function seed(root,screen) {
     }
     writeFileSync(path,text)
   }
-  const route = {feed:'',tabs:'',discard:"Nav.open('compose','chain0')",citation:"Nav.open('assistant')",update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
+  const route = {feed:'',device:'',tabs:'',discard:"Nav.open('compose','chain0')",citation:"Nav.open('assistant')",update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
     related:"Nav.open('moment','item0'); Nav.open('compose','chain0')",hover:"Nav.open('moment','item0')",assistant:"Nav.open('assistant')",settings:"Nav.home('chains'); Nav.open('settings','chain0','profile')",chains:"Nav.home('chains')", detail:"Nav.open('moment','item0')", fold:"Nav.open('moment','item0')",
     compose:"Nav.open('compose','chain0')", resize:"Nav.open('compose','chain0')", me:"Nav.home('me')", notifications:"Nav.home('notifications')"}[screen]
   assert.notEqual(route,undefined)
   const mock = Object.fromEntries(Object.entries(fixtures).map(([key,val]) => [key,JSON.stringify(val)]))
   if (screen === 'discard') {
+    edits('compose/Compose.ets',[["const choice = await this.choose('还没完成编辑', '草稿仅保存在本机，退出账号时清除。', '保留草稿', '放弃')",'const choice: number = 2']])
     // Cancel once, then confirm. A third prompt would trap the edited location.
     edits('core/Core.ets',[
       ['export async function confirmAction(', 'let prompts = 0\nexport async function confirmAction('],
@@ -96,6 +97,8 @@ export const api: Session = new Session(new DemoVault(),mock,`]
   ])
   edits('pages/Index.ets',[
     ['    checkUpdate(false)','    // offline preview'],
+    ['    push.sync()', '    // no provider registration in demo'],
+    ['    cards.refresh(true)', '    // no widget writes in demo'],
     ['    this.start()',`    this.start()
     ${route}
     ${screen === 'fold' ? 'this.crease = new Crease(340,22,720)' : screen === 'hover' ? 'this.crease = new Crease(365,20,420,true)' : ''}
@@ -134,12 +137,28 @@ export const api: Session = new Session(new DemoVault(),mock,`]
       }`]
     ])
   }
+  if (screen === 'device') return
+  // DevEco Previewer's fileIo mock neither writes nor reads data. Only these
+  // non-device scenarios replace the storage calls. Device tests use fileIo.
+  if (['compose','resize','related','discard'].includes(screen)) {
+    edits('compose/Local.ets',[
+      ['export function hasDraft(): boolean {', `let memoryDraft: string = ''
+export function hasDraft(): boolean {
+  if (api.userId === 'demo') return !!memoryDraft`],
+      ['export function readDraft(owner: string): Snapshot | undefined {',`export function readDraft(owner: string): Snapshot | undefined {
+  if (owner === 'demo') return memoryDraft ? decodeDraft(memoryDraft,owner) : undefined`],
+      ['export function writeDraft(data: Snapshot, prune: boolean): void {',`export function writeDraft(data: Snapshot, prune: boolean): void {
+  if (data.owner === 'demo') { memoryDraft = JSON.stringify(data); changed(); return }`],
+      ['export function removeDraft(owner: string): void {',`export function removeDraft(owner: string): void {
+  if (owner === 'demo') { memoryDraft = ''; changed(); return }`]
+    ])
+  }
   edits('compose/Compose.ets',[
     ['if (!edit) this.devicePlace(false)',`if (!edit && !previewFilled) {
         previewFilled = true
         this.draft.content = '还没发布 · 今天沿河走了四公里。'
         ${screen === 'discard' ? "this.draft.setPlaceName('河滨公园')" : ''}
-        this.dirty = true
+        this.mark()
       }`],
     ['@Component\nexport struct ComposePage', 'let previewFilled = false\n@Component\nexport struct ComposePage']
   ])

@@ -47,6 +47,7 @@ export function response(status: number, result: string): string {
 }
 
 export class Session {
+  beforeClear?: (owner: string, explicit: boolean) => void
   private auth: Auth | null = null
   private refreshing: Promise<string> | null = null
   private generation: number = 0
@@ -94,7 +95,10 @@ export class Session {
     if (version === this.generation) this.save(JSON.parse(raw) as Auth)
   }
 
-  clear(): void {
+  clear(explicit: boolean = false): void {
+    if (this.userId) {
+      try { this.beforeClear?.(this.userId,explicit) } catch { /* Logout must always revoke the session. */ }
+    }
     this.generation++
     this.auth = null
     this.refreshing = null
@@ -104,7 +108,7 @@ export class Session {
 
   logout(): void {
     const current = this.auth
-    this.clear()
+    this.clear(true)
     if (current) {
       const body: Record<string,string> = { refreshToken: current.tokens.refreshToken }
       this.send('POST','/api/auth/logout',current.tokens.accessToken,body).catch(() => {})

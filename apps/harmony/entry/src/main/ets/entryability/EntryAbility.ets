@@ -1,17 +1,35 @@
-import { UIAbility, Want } from '@kit.AbilityKit'
+import { UIAbility, Want, AbilityConstant, wantConstant } from '@kit.AbilityKit'
+import { push } from '../push/Push'
+import { receiveCompose, exportCompose } from '../compose/Bridge'
+import { widgetLink } from '../widget/Today'
 import { display, window } from '@kit.ArkUI'
 import { Crease, deepLink } from '../core/Model'
 
 export default class EntryAbility extends UIAbility {
   private main?: window.Window
 
-  onCreate(want: Want): void { this.receive(want) }
-  onNewWant(want: Want): void { this.receive(want) }
+  onCreate(want: Want, launch: AbilityConstant.LaunchParam): void {
+    push.start(this)
+    this.receive(want, launch)
+  }
+  onNewWant(want: Want, launch: AbilityConstant.LaunchParam): void { this.receive(want, launch) }
+  onDestroy(): void { push.stop() }
+
+  onContinue(params: Record<string,Object>): AbilityConstant.OnContinueResult {
+    // Never migrate ArkUI state, local file paths or the login session.
+    params[wantConstant.Params.SUPPORT_CONTINUE_PAGE_STACK_KEY] = false
+    return exportCompose(params) ? AbilityConstant.OnContinueResult.AGREE : AbilityConstant.OnContinueResult.REJECT
+  }
   onForeground(): void { AppStorage.setOrCreate('foreground',true) }
   onBackground(): void { AppStorage.setOrCreate('foreground',false) }
 
-  private receive(want: Want): void {
-    if (want.uri && deepLink(want.uri)) AppStorage.setOrCreate('incoming',want.uri)
+  private receive(want: Want, launch: AbilityConstant.LaunchParam): void {
+    if (receiveCompose(want, launch.launchReason === AbilityConstant.LaunchReason.CONTINUATION)) return
+    if (push.capture(want)) return
+    const card = want.parameters?.['momentCard']
+    const record = want.parameters?.['recordId']
+    const link = typeof card === 'string' ? widgetLink(card,typeof record === 'string' ? record : '') : want.uri
+    if (link && deepLink(link)) AppStorage.setOrCreate('incoming',link)
   }
 
   private readonly keyboard = (height: number): void => {

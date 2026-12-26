@@ -1,0 +1,20 @@
+{
+  "forms": [
+    {
+      "name": "MomentToday",
+      "displayName": "$string:card_name",
+      "description": "$string:card_description",
+      "src": "./ets/widget/TodayCard.ets",
+      "uiSyntax": "arkts",
+      "isDefault": true,
+      "isDynamic": true,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "00:02",
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2",
+        "2*4"
+      ]
+    }
+  ]
+}

@@ -89,3 +89,16 @@ export class PosterUpload {
     if (status < 400 || status >= 500 || status === 408 || code === 'MEDIA_INVALID') this.mediaId = ''
   }
 }
+
+export async function retryTransfer(send: () => Promise<string>, active: () => boolean,
+  status: (error: Error) => number = () => 0): Promise<string> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await send()
+    } catch (e) {
+      const temporary = (e as Error).message === 'NETWORK_ERROR' || status(e as Error) >= 500
+      if (!active() || attempt === 3 || !temporary) throw e as Error
+    }
+  }
+  throw new Error('上传失败，请重试')
+}

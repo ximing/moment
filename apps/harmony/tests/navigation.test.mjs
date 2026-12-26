@@ -46,3 +46,20 @@ test('notifications ignore malformed fields and fall back to nested data',()=>{
   assert.equal(noticeTarget({type:'comment.created',payload:{momentId:'../bad',data:{chainId:'chain'}}}).page,'chain')
   assert.equal(noticeTitle({type:'reaction.created',payload:{}}),'新表情')
 })
+
+test('card targets are exact routes and cannot carry executable or arbitrary paths',()=>{
+  for(const [url,page] of [['moment://feed','feed'],['moment://compose','compose'],['moment://memories/today','memories']]) {
+    assert.equal(deepLink(url)?.page,page)
+    for (const suffix of ['/other','?id=other','%2Fadmin']) assert.equal(deepLink(url+suffix),null)
+  }
+})
+
+test('on a very wide display the conversation column remains readable, transitions preserve both visible pages',()=>{
+  for (let width=640;width<=2600;width++) {
+    const p=new Layout(width,true)
+    assert.ok(p.contentWidth('compose')<=780)
+    assert.ok(p.contentWidth('profile')<=560)
+    assert.ok(p.contentWidth('moment')<=860)
+    assert.ok(p.contentWidth('chain')>=p.contentWidth('profile'))
+  }
+})

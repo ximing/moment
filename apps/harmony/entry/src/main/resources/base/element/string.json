@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "card_name", "value": "时刻 · 今天" },
+    { "name": "card_description", "value": "翻看那年今日，打开最近的家庭时刻，或记下新鲜事。" },
     { "name": "voice", "value": "录制语音时刻" },
     { "name": "place", "value": "为正在记录的时刻添加当前位置" }
   ]

@@ -25,9 +25,10 @@ import { OUTBOX_MOMENT_EXTRACT } from '../outbox/types.js';
 import type { PushService } from '../push/push-service.js';
 import { handleMomentCompress } from '../media/handle-moment-compress.js';
 import { handleMomentEmbed } from '../embedding/handle-moment-embed.js';
+import { pushHandlers } from './push.js';
 import { getStorage } from '../storage/factory.js';
 
-export type OutboxHandler = (payload: Record<string, unknown>, deps: { push: PushService }) => Promise<void>;
+export type OutboxHandler = (payload: Record<string, unknown>, deps: { push: PushService; outboxId?: string }) => Promise<void>;
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
@@ -534,6 +535,7 @@ export const handleInviteCreated: OutboxHandler = async (payload, deps) => {
 
 /** 注册表：processor 按 outbox.type 分发。 */
 export const handlers: Record<string, OutboxHandler> = {
+  ...pushHandlers,
   'moment.created': handleMomentCreated,
   'comment.created': handleCommentCreated,
   'reaction.created': handleReactionCreated,

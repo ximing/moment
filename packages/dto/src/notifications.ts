@@ -31,3 +31,11 @@ export interface NotificationListResponse {
   notifications: NotificationDto[];
   nextCursor: string | null;
 }
+
+/** Installation id survives token rotations. Push Kit tokens do not use the Expo schema. */
+export const harmonyInstallationId = z.string().uuid();
+export const registerHarmonyPushSchema = z.object({
+  installationId: harmonyInstallationId,
+  token: z.string().min(1).max(4096).regex(/^[!-~]+$/),
+}).strict();
+export type RegisterHarmonyPushInput = z.infer<typeof registerHarmonyPushSchema>;

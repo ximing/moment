@@ -34,6 +34,8 @@ export const envSchema = z.object({
   PRESIGN_PUT_TTL_SECONDS: z.coerce.number().int().min(1).default(900),
   /** 头像预签名 GET：默认 6 天。S3 SigV4 IAM 用户上限 7 天。 */
   AVATAR_PRESIGN_TTL_SECONDS: z.coerce.number().int().min(60).max(7 * 24 * 3600).default(6 * 24 * 3600),
+  HARMONY_PUSH_PROJECT_ID: z.string().trim().default(''),
+  HARMONY_PUSH_ACCOUNT_FILE: z.string().trim().default(''),
   EXPO_ACCESS_TOKEN: z.string().default(''),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().default(2000),
   WORKER_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(20),

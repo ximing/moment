@@ -218,7 +218,7 @@ describe('handleInviteCreated（被邀请进链，spec §5.4）', () => {
 });
 
 describe('handlers 注册表', () => {
-  it('十一种事件均已注册（含 invite.created）', () => {
+  it('十三种事件均已注册（含 invite.created 和两个推送渠道）', () => {
     expect(handlers['moment.created']).toBe(handleMomentCreated);
     expect(handlers['comment.created']).toBe(handleCommentCreated);
     expect(handlers['reaction.created']).toBe(handleReactionCreated);
@@ -230,7 +230,9 @@ describe('handlers 注册表', () => {
     expect(handlers['moment.extract']).toBe(handleMomentExtract);
     expect(handlers['moment.compress']).toBe(handleMomentCompress);
     expect(handlers['moment.embed']).toBe(handleMomentEmbed);
-    expect(Object.keys(handlers)).toHaveLength(11);
+    expect(handlers['push.expo']).toEqual(expect.any(Function));
+    expect(handlers['push.harmony']).toEqual(expect.any(Function));
+    expect(Object.keys(handlers)).toHaveLength(13);
   });
 
   it('moment.deleted：无匹配 media 行时静默成功、不产生通知（Phase 8 已替换为 orphaned 标记实现）', async () => {

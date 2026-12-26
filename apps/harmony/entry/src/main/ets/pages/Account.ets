@@ -5,6 +5,9 @@ import { updateManager } from '@kit.StoreKit'
 import { api, C, confirmAction, context, errorText, Header, Nav, toast } from '../core/Core'
 import { Profile } from '../core/Session'
 import { pickImage } from '../compose/Upload'
+import { cards } from '../widget/Widget'
+import { push, PushSetting } from '../push/Push'
+import { hasDraft, openDraft } from '../compose/Bridge'
 
 const modes: string[] = ['跟随系统','浅色','深色']
 const themeChoices: ConfigurationConstant.ColorMode[] = [
@@ -71,8 +74,13 @@ export struct Login {
   @State email: string = ''
   @State nickname: string = ''
   @State password: string = ''
-  @State registering: boolean = false
-  @State busy: boolean = false
+  @Link @Watch('switchMode') registering: boolean
+  @Link busy: boolean
+  @StorageProp('composeIncoming') composeRequest: number = 0
+  private switchMode(): void {
+    this.password = ''
+    this.problem = ''
+  }
   @State problem: string = ''
   @StorageProp('incoming') incoming: string = ''
 
@@ -94,7 +102,9 @@ export struct Login {
       Column({space: 18}) {
         Image($r('app.media.logo')).width(74).height(74).borderRadius(20)
         Text(this.registering ? '注册时刻' : '时刻').fontSize(32).fontWeight(FontWeight.Bold).fontColor(C.ink)
-        if (this.incoming) {
+        if (this.composeRequest) {
+          Text('登录后确认导入，内容不会自动发布').fontSize(14).fontColor(C.tag)
+        } else if (this.incoming) {
           Text('登录后继续打开链接').fontSize(14).fontColor(C.tag)
         }
         Column({space: 18}) {
@@ -109,8 +119,6 @@ export struct Login {
         Button(this.registering ? '已有账号？登录' : '没有账号？注册').fontSize(15).height(44)
           .backgroundColor(Color.Transparent).fontColor(C.tag).onClick(() => {
             this.registering = !this.registering
-            this.problem = ''
-            this.password = ''
           })
       }.width('100%').constraintSize({maxWidth: 464}).padding({left: 18,right: 18,top: 32,bottom: 20})
         .enabled(!this.busy)
@@ -121,6 +129,17 @@ export struct Login {
 @Component
 export struct Account {
   @Prop page: string = 'me'
+  @State previews: boolean = cards.preview()
+  @StorageProp('draftRevision') @Watch('syncDraft') draftRevision: number = 0
+  @State draftAvailable: boolean = hasDraft()
+  private syncDraft(): void { this.draftAvailable = hasDraft() }
+
+  private async togglePreview(): Promise<void> {
+    if (!this.previews && !await confirmAction('在桌面显示正文？',
+      '同一设备上的其他人可能看到家庭最新时刻的前 48 个字。可随时在这里关闭。','显示')) return
+    if (cards.setPreview(!this.previews)) this.previews = !this.previews
+  }
+
   @StorageProp('profile') user: Profile = { id: '', nickname: '', email: '', avatarUrl: null }
   @StorageProp('theme') mode: number = 0
   @StorageProp('updateState') updateState: string = 'idle'
@@ -172,12 +191,13 @@ export struct Account {
     if (!this.old) { toast('请输入旧密码'); return }
     if (this.next.length < 8) { toast('新密码至少需要 8 位'); return }
     if (this.next !== this.again) { toast('两次输入的新密码不一致'); return }
+    if (hasDraft() && !await confirmAction('修改密码并退出？','这台设备上的草稿将清除，请先保存需要的内容。','继续')) return
     this.busy = true
     try {
       const body: Record<string,string> = { 'oldPassword': this.old, 'newPassword': this.next }
       await api.post<void>('/api/auth/change-password',body)
       const prompt = this.getUIContext().getPromptAction()
-      api.clear()
+      api.clear(true)
       await prompt.showDialog({
         title: '密码已修改', message: '所有设备已退出登录，请用新密码重新登录。',
         buttons: [{ text: '好', color: C.tag }]
@@ -187,8 +207,10 @@ export struct Account {
   }
 
   private async signOut(): Promise<void> {
-    if (await confirmAction('退出登录','下次使用时刻时需要重新登录。','退出')) {
-      try { api.logout() } catch (e) { toast(errorText(e as Error)) }
+    if (await confirmAction('退出登录',hasDraft() ? '退出后将清除这台设备上的未发布草稿。' : '下次使用时刻时需要重新登录。','退出')) {
+      const epoch = api.epoch
+      await push.disable()
+      try { if (epoch === api.epoch) api.logout() } catch (e) { toast(errorText(e as Error)) }
     }
   }
 
@@ -227,10 +249,15 @@ export struct Account {
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             }.padding(10).width('100%').onClick(() => Nav.open('profile'))
             Column() {
+              if (this.draftAvailable) { this.setting('本机草稿',() => '继续编辑',() => openDraft()) }
               this.setting('资料',() => '',() => Nav.open('profile'))
               this.setting('主题',() => modes[this.mode],() => Nav.open('theme'))
               this.setting('修改密码',() => '',() => Nav.open('password'))
               this.setting('检查更新',() => this.updateLabel(),() => { checkUpdate(true) })
+            }.width('100%').borderRadius(18).backgroundColor(C.surface)
+            Column() {
+              this.setting('桌面卡片正文',() => this.previews ? '显示' : '隐藏',() => { this.togglePreview() })
+              PushSetting()
             }.width('100%').borderRadius(18).backgroundColor(C.surface)
             Button('退出登录').height(48).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.signOut())
           } else if (this.page === 'theme') {

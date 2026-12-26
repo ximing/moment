@@ -7,7 +7,7 @@ import { geoLocationManager } from '@kit.LocationKit'
 import { media } from '@kit.MediaKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { context } from '../core/Core'
-import { coordinate, Coords, exifWall } from './Draft'
+import { coordinate, Coords, ExifInfo, exifWall } from './Draft'
 
 const MB = 1024 * 1024
 
@@ -21,10 +21,12 @@ export interface Asset {
   wall?: number
   coords?: Coords
   poster?: Asset
+  stored?: boolean
 }
 
 export function removeAsset(item?: Asset): void {
-  if (!item) return
+  // Local.ets releases persisted files only after committing a new draft index.
+  if (!item || item.stored) return
   // Videos are borrowed picker URIs. We own the JPEG, optional poster and recording.
   if (item.kind !== 'video') fileIo.unlink(item.path).catch(() => {})
   removeAsset(item.poster)
@@ -83,7 +85,7 @@ async function property(source: image.ImageSource, key: image.PropertyKey): Prom
   }
 }
 
-async function metadata(source: image.ImageSource, item: Asset): Promise<void> {
+async function metadata(source: image.ImageSource, item: ExifInfo): Promise<void> {
   item.wall = exifWall(await property(source, image.PropertyKey.DATE_TIME_ORIGINAL)) ??
     exifWall(await property(source, image.PropertyKey.DATE_TIME_DIGITIZED)) ??
     exifWall(await property(source, image.PropertyKey.DATE_TIME))
@@ -96,13 +98,14 @@ async function metadata(source: image.ImageSource, item: Asset): Promise<void> {
   }
 }
 
-export async function photo(uri: string, readExif: boolean): Promise<Asset> {
+export async function photo(uri: string, readExif: boolean, info: ExifInfo = {}): Promise<Asset> {
   let file: fileIo.File | undefined
   let src: image.ImageSource | undefined
   let pixels: image.PixelMap | undefined
   try {
     file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY)
     src = image.createImageSource(file.fd)
+    if (readExif) await metadata(src, info)
     const size = (await src.getImageInfo()).size
     const ratio = Math.min(1, 2048 / Math.max(size.width, size.height))
     pixels = await src.createPixelMap({ editable: true, desiredSize: {
@@ -115,7 +118,8 @@ export async function photo(uri: string, readExif: boolean): Promise<Asset> {
     if (['2', '5', 'Top-right', 'Left-top'].includes(orientation)) await pixels.flip(true, false)
     if (['4', '7', 'Bottom-left', 'Right-bottom'].includes(orientation)) await pixels.flip(false, true)
     const asset = await jpeg(pixels)
-    if (readExif) await metadata(src, asset)
+    asset.wall = info.wall
+    asset.coords = info.coords
     return asset
   } catch {
     throw new Error('无法处理这张图片，请换一张重试')

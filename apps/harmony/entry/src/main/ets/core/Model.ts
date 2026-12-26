@@ -104,6 +104,12 @@ export class Layout {
     this.left = content - this.right
   }
 
+  contentWidth(page: string): number {
+    if (['profile','password','theme','invite','me','newChain'].includes(page)) return 560
+    if (page === 'compose' || page === 'settings') return 780
+    return 860
+  }
+
   widthFor(stack: Page[], page: Page): number {
     if (stack[stack.length - 1].key === page.key) return stack.length > 1 && this.right ? this.right : this.left
     if (this.right && stack.length > 1 && stack[stack.length - 2].key === page.key) return this.left
@@ -112,6 +118,9 @@ export class Layout {
 }
 
 export function deepLink(url: string): Page | null {
+  if (url === 'moment://feed') return new Page('feed')
+  if (url === 'moment://compose') return new Page('compose')
+  if (url === 'moment://memories/today') return new Page('memories')
   const sub = /^moment:\/\/\/?chains\/([a-zA-Z0-9_-]{1,256})\/(settings|recaps\/(\d{4}-(?:0[1-9]|1[0-2])))\/?(?:[?#].*)?$/.exec(url)
   if (sub) return sub[2] === 'settings' ? new Page('settings',sub[1]) : new Page('recap',sub[1],sub[3])
   const match = /^(?:moment:\/\/\/?|https:\/\/moment\.aimo\.plus\/)(invites|moments|chains)\/([a-zA-Z0-9_-]{1,256})\/?(?:[?#].*)?$/.exec(url)

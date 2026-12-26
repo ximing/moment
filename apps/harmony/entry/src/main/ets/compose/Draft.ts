@@ -174,6 +174,203 @@ export function settleRecording<T>(previous: T | undefined, next: T | undefined,
   return next
 }
 
+export interface ExifInfo { wall?: number; coords?: Coords }
+
+export function firstExif(batch: ExifInfo[]): ExifInfo {
+  return { wall: batch.find((item: ExifInfo) => item.wall !== undefined)?.wall,
+    coords: batch.find((item: ExifInfo) => !!item.coords)?.coords }
+}
+
+export interface ImportItem { kind: string; value: string }
+export interface ImportSelection { content: string; type: string; uris: string[] }
+
+export function importSelection(records: ImportItem[]): ImportSelection {
+  const text: string[] = []
+  const uris: string[] = []
+  let videos = 0
+  for (const item of records) {
+    if (item.kind === 'text') {
+      if (item.value.trim()) text.push(item.value)
+      continue
+    }
+    if (item.kind !== 'image' && item.kind !== 'video') throw new Error('不支持此分享格式')
+    // Only public media or document provider grants. A raw file:// path can
+    // point at this app's own private files when opened by the receiver.
+    if (!/^file:\/\/(media|docs)\/[^\\\x00-\x1f]+$/.test(item.value) ||
+      /(\.\.|%2e|%2f|%5c|%25)/i.test(item.value)) throw new Error('分享文件不可用，请从系统相册重新选择')
+    uris.push(item.value)
+    if (item.kind === 'video') videos++
+  }
+  const content = text.join('\n')
+  if (!content && !uris.length) throw new Error('没有可导入的内容')
+  if (content.length > 5000) throw new Error('分享文字不能超过 5000 字')
+  if (uris.length > 9 || (videos && uris.length !== 1)) throw new Error('请分享最多 9 张照片，或单独分享 1 个视频')
+  return { type: videos ? 'video' : uris.length ? 'media' : 'text', content: content, uris: uris }
+}
+
+export interface DraftFile {
+  name: string
+  kind: string
+  mime: string
+  size: number
+  seconds?: number
+  poster?: DraftFile
+}
+
+interface Selection {
+  kind: string
+  payload: Payload
+  tags: string[]
+  people: Person[]
+  peopleTouched: boolean
+}
+interface SavedChain { id: string; fields: Selection }
+interface EditSource {
+  id: string
+  chainId: string
+  kind: string
+  happenedAt: string
+  happenedTzOffset: number
+  isBackfill: boolean
+}
+
+export interface Snapshot {
+  version: number
+  owner: string
+  original?: EditSource
+  retained: MediaRow[]
+  files: DraftFile[]
+  missing: number
+  choices: Chain[]
+  manifest: Manifest
+  tags: Tag[]
+  content: string
+  type: string
+  chainId: string
+  fields: Selection
+  other: SavedChain[]
+  templateDropped: boolean
+  mediaTouched: boolean
+  timeTouched: boolean
+  wall: number
+  timeOffset: number
+  backdated: boolean
+  placeTouched: boolean
+  placeName: string
+  placeSource: string
+  coords?: Coords
+}
+
+export function draftId(id: string): boolean {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+}
+
+function safeFile(item: DraftFile, cover: boolean): boolean {
+  if (!/^moment-[a-f0-9-]{36}\.(jpg|m4a|mp4|mov|webm)$/i.test(item.name) ||
+    !Number.isInteger(item.size) || item.size < 1) return false
+  if (item.kind === 'image') return !item.poster && item.mime === 'image/jpeg' && item.size <= 10485760
+  if (cover || !item.seconds || item.seconds < 1 || item.seconds > 300) return false
+  if (item.kind === 'audio') return !item.poster && item.mime === 'audio/mp4' && item.size <= 26214400
+  return item.kind === 'video' && ['video/quicktime', 'video/mp4', 'video/webm'].includes(item.mime) &&
+    item.size <= 524288000 && (!item.poster || safeFile(item.poster, true))
+}
+
+function validPoint(p: Coords): boolean {
+  return Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180
+}
+
+function validSelection(item: Selection): boolean {
+  return !!item && typeof item.kind === 'string' && !!item.payload && typeof item.payload === 'object' &&
+    !Array.isArray(item.payload) && (!item.payload['geo'] || validPoint(item.payload['geo'] as Coords)) &&
+    Array.isArray(item.people) && item.people.length <= 20 && item.people.every((p: Person) => draftId(p.id) &&
+      typeof p.name === 'string') && Array.isArray(item.tags) && item.tags.length <= 20 && item.tags.every(draftId)
+}
+
+function safeMedia(row: MediaRow): MediaRow {
+  return { id: row.id, mime: row.mime, url: '', posterUrl: null, posterDerivedUrl: null, posterMediaId: null,
+    derivedUrl: null, duration: row.duration ?? null, width: row.width ?? null, height: row.height ?? null }
+}
+
+function safeChain(chain: Chain): Chain {
+  return { id: chain.id, name: chain.name, myRole: chain.myRole, template: chain.template }
+}
+
+// Cross-device payloads are accepted only on an OS continuation launch. Never
+// accept filesystem handles, trust cached privileges or replay signed URLs.
+export function decodeDraft(raw: string, owner: string, remote: boolean = false): Snapshot {
+  if (!raw || raw.length > 2097152 || !draftId(owner)) throw new Error('草稿内容不可用')
+  const data = JSON.parse(raw) as Snapshot
+  if (data.owner !== owner) throw new Error('请使用原时刻账号接续编辑')
+  const edit = data.original
+  if (data.version !== 1 || (data.chainId !== '' && !draftId(data.chainId)) ||
+    !['text', 'media', 'video', 'voice'].includes(data.type) ||
+    !Number.isFinite(data.wall) || Math.abs(data.wall) > 8640000000000000 ||
+    !Number.isFinite(data.timeOffset) || Math.abs(data.timeOffset) > 840 ||
+    typeof data.content !== 'string' || data.content.length > 5000 || typeof data.placeName !== 'string' ||
+    (data.coords && !validPoint(data.coords)) ||
+    !validSelection(data.fields) || !Array.isArray(data.other) ||
+    data.other.some((item: SavedChain) => !draftId(item.id) || !validSelection(item.fields)) ||
+    !Array.isArray(data.tags) || data.tags.some((tag: Tag) => !draftId(tag.id) || typeof tag.name !== 'string') ||
+    !Array.isArray(data.choices) || data.choices.some((chain: Chain) => !draftId(chain.id)) ||
+    (edit && (!draftId(edit.id) || !draftId(edit.chainId) || !Number.isFinite(Date.parse(edit.happenedAt)) ||
+      !Number.isFinite(edit.happenedTzOffset) || Math.abs(edit.happenedTzOffset) > 840)) ||
+    !Array.isArray(data.retained) || data.retained.length > 9 || data.retained.some((row: MediaRow) =>
+      !draftId(row.id) || typeof row.mime !== 'string') ||
+    !Number.isInteger(data.missing) || data.missing < 0 || data.missing > 9 ||
+    !Array.isArray(data.files) || (remote && data.files.length > 0) ||
+    data.files.length + data.retained.length + data.missing > 9 || data.files.some((item: DraftFile) => !safeFile(item, false))) {
+    throw new Error('草稿已损坏，请重新编辑')
+  }
+  data.retained = data.retained.map(safeMedia)
+  data.choices = data.choices.map(safeChain)
+  if (remote) {
+    checkTransfer(JSON.stringify(data))
+    data.choices = []
+    data.manifest = {}
+    data.other = []
+  }
+  return data
+}
+
+function checkTransfer(raw: string): void {
+  const privatePath = /(?:file|content|datashare):\/\/|\/data\/storage\/el\d+\//i
+  const signedUrl = /[?&](?:x-(?:amz|oss|goog)-(?:signature|credential|security-token)|signature|ossaccesskeyid|access_token|sig)=/i
+  const secret = /"(?:accessToken|refreshToken|authorization|permissions|myRole)"\s*:/i
+  if (privatePath.test(raw) || signedUrl.test(raw) || secret.test(raw)) {
+    throw new Error('草稿含有本机路径或临时访问链接，请先移除后再接续')
+  }
+}
+
+export function exportDraft(raw: string, owner: string): string {
+  const data = decodeDraft(raw, owner)
+  // Build a fresh object, not a copy of the disk record: omit all chain
+  // permissions, unselected dictionaries, inactive drafts and file identities.
+  const current = new Draft()
+  current.restore(data)
+  current.chain.people = current.chain.people.map((p: Person): Person => {
+    return { id: p.id, name: p.name, userId: p.userId, source: p.source }
+  })
+  if (data.coords) current.coords = { lat: data.coords.lat, lng: data.coords.lng }
+  const tags = data.tags.filter((tag: Tag) => current.chain.tags.includes(tag.id))
+    .map((tag: Tag): Tag => { return { id: tag.id, name: tag.name } })
+  const output = current.snapshot(owner, [], {}, [], data.missing + data.files.length, tags)
+  output.other = []
+  const result = JSON.stringify(output)
+  checkTransfer(result)
+  return result
+}
+
+function restoreFields(data: Selection): ChainDraft {
+  const result = new ChainDraft()
+  result.kind = data.kind
+  result.payload = data.payload
+  result.people = data.people
+  result.peopleTouched = data.peopleTouched
+  result.tags = data.tags
+  return result
+}
+
+
 export class Draft {
   original?: Original
   chainId: string = ''
@@ -193,6 +390,49 @@ export class Draft {
   retained: MediaRow[] = []
   chain: ChainDraft = new ChainDraft()
   private saved = new Map<string, ChainDraft>()
+
+  private creationOffset?: number
+
+  snapshot(owner: string, choices: Chain[], manifest: Manifest, files: DraftFile[], missing: number, tags: Tag[] = []): Snapshot {
+    const other: SavedChain[] = []
+    this.saved.forEach((fields: ChainDraft, id: string) => {
+      if (id !== this.chainId) other.push({ id: id, fields: fields })
+    })
+    const m = this.original
+    const original: EditSource | undefined = m ? { id: m.id, chainId: m.chainId, kind: m.kind, happenedAt: m.happenedAt,
+      happenedTzOffset: m.happenedTzOffset, isBackfill: m.isBackfill } : undefined
+    return { version: 1, owner: owner, original: original, files: files, missing: missing,
+      choices: choices.map(safeChain), manifest: manifest, tags: tags, content: this.content, type: this.type,
+      retained: this.retained.map(safeMedia), chainId: this.chainId, fields: this.chain, other: other,
+      templateDropped: this.templateDropped, mediaTouched: this.mediaTouched, timeTouched: this.timeTouched,
+      wall: this.wall, timeOffset: this.offset(), backdated: this.backdated, placeTouched: this.placeTouched,
+      placeName: this.placeName, placeSource: this.placeSource, coords: this.coords }
+  }
+
+  restore(data: Snapshot): void {
+    const m = data.original
+    if (m) {
+      this.original = { id: m.id, chainId: m.chainId, type: data.type, kind: m.kind, happenedAt: m.happenedAt,
+        happenedTzOffset: m.happenedTzOffset, isBackfill: m.isBackfill, media: data.retained,
+        place: null, content: '', payload: null, tags: [], persons: [] }
+    }
+    this.chainId = data.chainId
+    this.chain = restoreFields(data.fields)
+    for (const entry of data.other) this.saved.set(entry.id, restoreFields(entry.fields))
+    this.type = data.type
+    this.content = data.content
+    this.wall = data.wall
+    this.creationOffset = data.timeOffset
+    this.timeTouched = data.timeTouched
+    this.backdated = data.backdated
+    this.placeTouched = data.placeTouched
+    this.placeName = data.placeName
+    this.coords = data.coords
+    this.placeSource = data.placeSource
+    this.mediaTouched = data.mediaTouched
+    this.retained = data.retained
+    this.templateDropped = data.templateDropped
+  }
 
   load(m: Original): void {
     this.original = m
@@ -220,6 +460,14 @@ export class Draft {
     return ''
   }
 
+  // A handoff carries only the active selection. Fetch the source chain's
+  // original fields locally if the user later switches back to it.
+  rememberOrigin(edit: Original): void {
+    if (this.original?.id === edit.id && edit.chainId !== this.chainId && !this.saved.has(edit.chainId)) {
+      this.saved.set(edit.chainId, ChainDraft.from(edit))
+    }
+  }
+
   switchChain(id: string, choices: Chain[]): void {
     if (this.chainId === id) return
     if (this.chainId) this.saved.set(this.chainId, this.chain)
@@ -232,7 +480,7 @@ export class Draft {
   }
 
   offset(): number {
-    return this.original?.happenedTzOffset ?? asLocal(this.wall).getTimezoneOffset()
+    return this.original?.happenedTzOffset ?? this.creationOffset ?? asLocal(this.wall).getTimezoneOffset()
   }
 
   // Creation classifies the time when selected. Leaving a draft open or waiting
@@ -240,6 +488,7 @@ export class Draft {
   setWall(wall: number, manual: boolean): void {
     if (!manual && (this.original || this.timeTouched)) return
     this.wall = wall
+    this.creationOffset = undefined
     if (manual) this.timeTouched = true
     if (!this.original) this.backdated = Date.now() - asLocal(wall).getTime() > 600000
   }

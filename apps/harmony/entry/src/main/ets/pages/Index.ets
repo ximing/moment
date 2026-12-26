@@ -7,6 +7,10 @@ import { FeedPage, SearchPage, ChainPage, MomentPage, MemoriesPage, RecapPage } 
 import { ChainsPage, NewChainPage, InvitePage, SettingsPage } from '../chains/Chains'
 import { ComposePage } from '../compose/Compose'
 import { Assistant } from './Assistant'
+import { push } from '../push/Push'
+import { cards } from '../widget/Widget'
+import { Chain } from '../chains/ChainModel'
+import { deliverCompose, dismissCompose, endEditing, hasDraft, openDraft } from '../compose/Bridge'
 
 const labels: string[] = ['时刻流','我的链','通知','我']
 const icons: Resource[] = [
@@ -26,6 +30,16 @@ struct Index {
   @State stack: Page[] = Nav.stack
   @State mountedPages: Page[] = Nav.roots.mounted(Nav.stack)
   @State pendingLink: boolean = false
+  @State registering: boolean = false
+  @State loginBusy: boolean = false
+  @StorageProp('composeIncoming') @Watch('receiveCompose') composeRequest: number = 0
+  @StorageProp('draftRevision') @Watch('checkDraft') draftRevision: number = 0
+  @StorageProp('revision') @Watch('refreshCards') revision: number = 0
+  @State draftAvailable: boolean = false
+  @State pendingCompose: boolean = false
+  @StorageProp('removedChain') @Watch('refreshCards') removedChain: string = ''
+  @StorageProp('chainList') @Watch('refreshCards') syncedChains: Chain[] = []
+  private cardTimer: number = -1
   @State layout: Layout = new Layout(360,false)
   @State showAssistant: boolean = false
   @State assistantVisit: number = 0
@@ -62,8 +76,11 @@ struct Index {
   private start(): void {
     this.failure = ''
     try {
+      api.beforeClear = endEditing
       if (!api.userId) api.restore()
       this.ready = true
+      this.checkDraft()
+      this.receiveCompose()
       this.poll()
       this.receive()
     } catch (e) { this.failure = errorText(e as Error) }
@@ -71,18 +88,58 @@ struct Index {
 
   aboutToDisappear(): void {
     clearInterval(this.timer)
+    clearTimeout(this.cardTimer)
     Nav.render = () => {}
     Nav.assistant = () => {}
     Nav.closeAssistant = () => false
   }
 
+  private checkDraft(): void {
+    this.draftAvailable = hasDraft()
+  }
+
+  private refreshCards(): void {
+    if (!api.userId) return
+    cards.clear()
+    clearTimeout(this.cardTimer)
+    this.cardTimer = setTimeout(() => { cards.refresh(true) },120)
+  }
+
+  private receiveCompose(): void {
+    // A share sheet may still be dismissing when onNewWant arrives. The import
+    // action stays visible until the user is ready, even across sign-in.
+    this.pendingCompose = !!this.composeRequest && this.ready && this.loggedIn
+  }
+
+  private async acceptCompose(): Promise<void> {
+    if (Nav.guard) {
+      if (this.stack[this.stack.length-1].page === 'compose') Nav.back()
+      else Nav.open('compose')
+      return
+    }
+    const request = this.composeRequest
+    const handled = await deliverCompose()
+    if (request === this.composeRequest) this.pendingCompose = !handled
+  }
+
   private authChanged(): void {
+    this.registering = false
+    this.loginBusy = false
     if (!this.loggedIn) {
+      clearTimeout(this.cardTimer)
+      cards.clear()
+      cards.setPreview(false)
+      const empty: Chain[] = []
+      AppStorage.setOrCreate('chainList',empty)
+      AppStorage.setOrCreate('removedChain','')
+      this.pendingCompose = false
       this.assistantVisit = 0
       if (this.pendingLink) this.dismissLink()
       this.showAssistant = false
       inbox.reset()
     }
+    this.checkDraft()
+    this.receiveCompose()
     this.poll()
     this.receive()
   }
@@ -90,23 +147,37 @@ struct Index {
   private poll(): void {
     clearInterval(this.timer)
     if (!this.foreground) return
+    if (!this.ready) return
     checkUpdate(false)
+    push.sync()
     if (!this.loggedIn) return
+    cards.refresh(true)
     inbox.fetch('poll').catch(() => {})
-    this.timer = setInterval(() => { inbox.fetch('poll').catch(() => {}) },30000)
+    this.timer = setInterval(() => {
+      inbox.fetch('poll').catch(() => {})
+      cards.refresh()
+    },30000)
   }
 
   private receive(): void {
     if (!this.loggedIn || !this.incoming) return
     const p = deepLink(this.incoming)
-    if (p && !Nav.follow(p)) {
+    if (p?.page === 'feed' || p?.page === 'compose') {
+      if (Nav.guard && p.page === 'feed') {
+        this.pendingLink = true
+        return
+      }
+      if (p.page === 'feed') Nav.home()
+      else Nav.open('compose')
+    } else if (p && !Nav.follow(p)) {
       this.pendingLink = true
       return
     }
-    this.dismissLink()
+    this.dismissLink(!!p)
   }
 
-  private dismissLink(): void {
+  private dismissLink(opened: boolean = false): void {
+    push.settled(this.incoming,opened)
     this.pendingLink = false
     AppStorage.setOrCreate('incoming','')
   }
@@ -115,12 +186,25 @@ struct Index {
     this.layout = new Layout(this.widthVp,this.stack.length > 1,this.crease,this.keyboard ? 0 : this.heightVp)
   }
 
-  onBackPress(): boolean { return this.loggedIn && Nav.back() }
+  onBackPress(): boolean {
+    if (this.loggedIn) return Nav.back()
+    if (!this.registering) return false
+    if (!this.loginBusy) this.registering = false
+    return true
+  }
 
   @Builder
   page(p: Page) {
     Column() {
-      if (this.pendingLink && p.key === this.stack[this.stack.length-1].key) {
+      if (this.pendingCompose && p.key === this.stack[this.stack.length-1].key) {
+        Row({space: 4}) {
+          Text(this.stack.some((page: Page) => page.page === 'compose') ? '请先保留或放弃当前草稿' : '收到待导入的内容').fontSize(14).fontColor(C.ink).layoutWeight(1)
+          Button('忽略').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
+            .onClick(() => dismissCompose())
+          Button(p.page === 'compose' ? '处理草稿' : this.stack.some((page: Page) => page.page === 'compose') ? '回到编辑' : '打开').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
+            .onClick(() => { this.acceptCompose() })
+        }.width('100%').padding(8).backgroundColor(C.date)
+      } else if (this.pendingLink && p.key === this.stack[this.stack.length-1].key) {
         Row({space: 6}) {
           Text('收到时刻链接').fontSize(14).fontColor(C.ink).layoutWeight(1)
           Button('忽略').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
@@ -137,6 +221,13 @@ struct Index {
           Button('查看更新').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
             .onClick(() => { checkUpdate(true) })
         }.width('100%').padding({left: 16,right: 10,top: 6,bottom: 6}).backgroundColor(C.date)
+      }
+      if (p.page === 'feed' && this.draftAvailable && this.stack.length === 1 && !this.keyboard) {
+        Row({space: 8}) {
+          Text('本机有一份未发布的草稿').fontSize(14).fontColor(C.ink).layoutWeight(1)
+          Text('继续编辑').fontColor(C.tag).fontSize(14).height(44)
+        }.padding({ left: 16, right: 16 }).width('100%').backgroundColor(C.date)
+          .onClick(() => openDraft())
       }
       Column() {
         if (p.page === 'feed') {
@@ -166,7 +257,7 @@ struct Index {
         } else {
           Account({page: p.page})
         }
-      }.width('100%').constraintSize({maxWidth: 880}).layoutWeight(1)
+      }.width('100%').constraintSize({maxWidth: this.layout.contentWidth(p.page)}).layoutWeight(1)
     }.width(this.layout.widthFor(this.stack,p)).clip(true).backgroundColor(C.bg)
       .height(this.layout.upper ? (p.key === this.stack[0].key || p.key !== this.stack[this.stack.length-1].key ?
         this.layout.upper : this.layout.lower) : '100%')
@@ -250,7 +341,7 @@ struct Index {
       } else if (!this.ready) {
         LoadingProgress().color(C.action).width(44)
       } else if (!this.loggedIn) {
-        Login()
+        Login({registering: $registering, busy: $loginBusy})
       } else {
         this.workspace()
         if (this.assistantVisit > 0) {

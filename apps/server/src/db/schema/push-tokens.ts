@@ -1,4 +1,4 @@
-import { char, index, mysqlEnum, mysqlTable, timestamp, uniqueIndex, varchar } from 'drizzle-orm/mysql-core';
+import { char, index, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from 'drizzle-orm/mysql-core';
 import { users } from './users.js';
 
 export const pushTokens = mysqlTable(
@@ -23,3 +23,22 @@ export const pushTokens = mysqlTable(
 
 export type PushToken = typeof pushTokens.$inferSelect;
 export type NewPushToken = typeof pushTokens.$inferInsert;
+
+// Token lengths can change. A binary-safe fingerprint avoids MySQL text collation
+// or prefix-index collisions. Replace the binding id on every registration.
+export const harmonyPushTokens = mysqlTable(
+  'harmony_push_tokens',
+  {
+    id: char('id', { length: 36 }).primaryKey(),
+    userId: char('user_id', { length: 36 }).notNull().references(() => users.id, { onDelete: 'cascade' }),
+    installationId: char('installation_id', { length: 36 }).notNull(),
+    tokenHash: char('token_hash', { length: 64 }).notNull(),
+    token: text('token').notNull(),
+    lastSeenAt: timestamp('last_seen_at', { mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uk_harmony_push_token_hash').on(t.tokenHash),
+    uniqueIndex('uk_harmony_push_installation').on(t.installationId),
+    index('idx_harmony_push_user').on(t.userId),
+  ]
+);

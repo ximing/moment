@@ -1,9 +1,11 @@
 import test from 'node:test'
+import { transientFailure, RequestError } from '../entry/src/main/ets/core/Session.ts'
 import assert from 'node:assert/strict'
 import {
   audioLength, audioPosition, Filter, babyAge, describeSearch, EMOJIS, gallery, groupTrips, preview, reactionLabel,
   recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime,
-  photoRatio, timeLabel, reactionTotal, canEditMoment, commentRows, summaryIcon, memoryDate, matchesRecap
+  photoRatio, timeLabel, reactionTotal, canEditMoment, commentRows, summaryIcon, memoryDate, matchesRecap,
+  retainContent, previousResults, TimelineRows, writableChain, compactPane, mediaColumns, headerCompose, MemoryIndex
 } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 
 test('feed and chain URLs use snake_case and encode the location and opaque cursor once', () => {
@@ -203,4 +205,140 @@ test('a comment refresh replaces stale rows, while paged and just-created commen
   assert.deepEqual(commentRows(first,[created],true),first)
   assert.deepEqual(commentRows(first,[created,{id:'new'}],true),[...first,{id:'new'}])
   assert.deepEqual(before,[{id:'removed'}, {id:'kept'}])
+})
+
+test('internal milestone identifiers never leak to global cards or details', () => {
+  const post = {kind:'milestone',content:'第一次走路',payload:{catalog_key:'first-steps'}}
+  assert.equal(summary(post), '')
+  assert.equal(summary(post, {templateManifest:{milestoneCatalog:[]}}), '')
+  assert.equal(summary({...post,payload:{catalog_key:'old-label',custom_label:'骑车'}}), '骑车')
+})
+
+test('only a transient failure inside the same scope can retain content', () => {
+  for (const status of [401,403,404,410]) {
+    assert.equal(retainContent(transientFailure(new RequestError(status,'denied')), 'a','a'), false)
+  }
+  for (const status of [408,429,503]) {
+    assert.equal(retainContent(transientFailure(new RequestError(status,'retry')), 'a','a'), true)
+  }
+  assert.equal(retainContent(true, 'a', 'b'), false)
+  assert.equal(retainContent(true, undefined, 'a'), false)
+  assert.match(previousResults('杭州', true), /搜索中.*上次.*杭州/)
+  assert.match(previousResults('杭州', false), /失败.*上次.*杭州.*重试/)
+  assert.doesNotMatch(previousResults('湖'.repeat(500), false), /湖{30}/)
+})
+
+test('pagination and other IDs do not cancel a card refresh, but newer writes to that ID win', () => {
+  const list = new TimelineRows()
+  const a = {id:'a',chainId:'one',commentCount:0}
+  const b = {id:'b',chainId:'two',commentCount:0}
+  list.replace([a,b])
+  const oldA = list.begin('a')
+  const currentA = list.begin('a')
+  const requestB = list.begin('b')
+  const keyA = list.key('a')
+  list.append([b, {id:'c',chainId:'one'}])
+  assert.equal(list.items.length, 3)
+  assert.equal(list.complete('b', requestB, {...b,commentCount:5}), 1)
+  assert.equal(list.key('a'), keyA)
+  assert.equal(list.complete('a', currentA, {...a,commentCount:2}), 0)
+  assert.notEqual(list.key('a'), keyA)
+  assert.equal(list.complete('a', oldA, {...a,commentCount:1}), -1)
+  assert.equal(list.items[0].commentCount, 2)
+  assert.equal(list.items[1].commentCount, 5)
+  assert.equal(list.begin('absent'), -1)
+  const beforeFilter = list.begin('a')
+  list.replace([a])
+  assert.equal(list.complete('a', beforeFilter, {...a,commentCount:3}), -1)
+})
+
+test('membership and permission changes discard only inaccessible posts and never resurrect stale rows', () => {
+  const list = new TimelineRows()
+  const a = {id:'a',chainId:'one'}
+  const b = {id:'b',chainId:'two'}
+  list.replace([a,b])
+  const ticket = list.begin('a')
+  const key = list.key('b')
+  const chains = [{id:'one',name:'新名称',myRole:'viewer'}, {id:'two',myRole:'editor'}]
+  assert.equal(writableChain(chains[0]),false)
+  assert.equal(writableChain(chains[1]),true)
+  assert.equal(list.restrictTo(chains),false)
+  assert.equal(list.key('b'),key)
+  assert.equal(list.restrictTo(chains.slice(1)),true)
+  assert.deepEqual(list.items,[b])
+  assert.equal(list.key('b'),key)
+  assert.equal(list.complete('a',ticket,a),-1)
+  assert.equal(list.complete('b',list.begin('b'),undefined),0)
+  assert.deepEqual(list.items,[])
+})
+
+test('a response started before access loss cannot reinsert a withdrawn moment', () => {
+  const list = new TimelineRows()
+  const a = {id:'a',chainId:'one'}
+  const b = {id:'b',chainId:'two'}
+  list.replace([a])
+  list.startPage()
+  list.complete('a',list.begin('a'))
+  list.append([a,b])
+  assert.deepEqual(list.items,[b])
+  list.startPage()
+  list.withdraw('a')
+  list.replace([a,b])
+  assert.deepEqual(list.items,[b])
+  list.startPage()
+  list.replace([a,b])
+  assert.deepEqual(list.items,[a,b])
+})
+
+test('leaving a chain while offline filters loaded posts, old pages, pending counts and anniversaries', () => {
+  const list = new TimelineRows()
+  const memories = new MemoryIndex()
+  const first = {id:'a',chainId:'one'}
+  const other = {id:'b',chainId:'two'}
+  list.replace([first,other])
+  const old = list.begin('a')
+  const current = list.begin('b')
+  const key = list.key('b')
+  memories.update([{year:2025,moments:[first]}, {year:2024,moments:[other]}])
+  memories.removeChain('one')
+  assert.equal(memories.label('2026-12-26'), '2 年前的今天有 1 条时刻')
+  assert.equal(list.removeChain('one'), true)
+  assert.equal(list.removeChain('one'), false)
+  list.append([{id:'late',chainId:'one'}])
+  assert.deepEqual(list.items,[other])
+  assert.equal(list.key('b'),key)
+  assert.equal(list.complete('a',old,first),-1)
+  assert.equal(list.complete('b',current,other),0)
+  list.startPage()
+  list.replace([first,other])
+  assert.deepEqual(list.items,[first,other])
+})
+
+test('narrow, tabletop and wide panes use local bounds for controls and media', () => {
+  assert.equal(compactPane(280,720),true)
+  assert.equal(compactPane(320,700),true)
+  assert.equal(compactPane(420,310),true)
+  assert.equal(compactPane(420,840),false)
+  assert.equal(mediaColumns(6,280),3)
+  assert.equal(mediaColumns(8,688),4)
+  assert.equal(mediaColumns(4,320),2)
+  assert.equal(mediaColumns(2,760),2)
+})
+
+test('the anniversary badge drops removed chains without keeping their moments or misreporting the nearest year', () => {
+  const memory = new MemoryIndex()
+  memory.update([{year:2025,moments:[{chainId:'a'}]}, {year:2024,moments:[{chainId:'b'}, {chainId:'a'}]}])
+  assert.equal(memory.label('2026-12-26'), '1 年前的今天有 3 条时刻')
+  assert.equal(memory.label('2026-12-26', new Set(['b'])), '2 年前的今天有 1 条时刻')
+  assert.equal(memory.label('2026-12-26', new Set()), '')
+  memory.update([])
+  assert.equal(memory.label('2026-12-26'), '')
+})
+
+test('short tabletop panes and narrow feeds keep the write action clear of the cards', () => {
+  assert.equal(headerCompose('feed',280,620), true)
+  assert.equal(headerCompose('feed',420,335), true)
+  assert.equal(headerCompose('chain',420,335), true)
+  assert.equal(headerCompose('chain',280,620), false)
+  assert.equal(headerCompose('feed',720,840), false)
 })

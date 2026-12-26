@@ -27,7 +27,13 @@ export interface MomentEmbedPayload {
   chainId: string;
 }
 
+// Internal delivery tasks use the existing outbox lease, retry and failure accounting per provider.
+export const OUTBOX_PUSH_EXPO = 'push.expo';
+export const OUTBOX_PUSH_HARMONY = 'push.harmony';
+
 export type OutboxType =
+  | typeof OUTBOX_PUSH_EXPO
+  | typeof OUTBOX_PUSH_HARMONY
   | typeof OUTBOX_MOMENT_CREATED
   | typeof OUTBOX_MOMENT_DELETED
   | typeof OUTBOX_MOMENT_TRANSCRIBE

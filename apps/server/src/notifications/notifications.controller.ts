@@ -1,4 +1,4 @@
-import { markNotificationsReadSchema, type NotificationListResponse, type UserProfile } from '@moment/dto';
+import { markNotificationsReadSchema, type NotificationDto, type NotificationListResponse, type UserProfile } from '@moment/dto';
 import {
   Authorized,
   Body,
@@ -7,6 +7,7 @@ import {
   HttpCode,
   JsonController,
   OnUndefined,
+  Param,
   Post,
   QueryParam,
 } from 'routing-controllers';
@@ -27,6 +28,12 @@ export class NotificationsController {
     @QueryParam('limit', { required: false, type: String }) limit: string | undefined
   ): Promise<NotificationListResponse> {
     return this.notificationService.list(user.id, { unread, cursor, limit });
+  }
+
+  @Get('/:id')
+  @Authorized()
+  getOne(@CurrentUser() user: UserProfile, @Param('id') id: string): Promise<NotificationDto> {
+    return this.notificationService.getOne(user.id, id);
   }
 
   @Post('/read')

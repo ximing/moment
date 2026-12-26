@@ -14,5 +14,15 @@ export interface PushSendOutcome {
 
 /** 推送出口（CONVENTIONS §4：外部服务 mock 注入点）。实现不得触 DB。 */
 export interface PushService {
+  harmony?: HarmonyDelivery;
   send(messages: PushMessage[]): Promise<PushSendOutcome>;
+}
+
+export interface HarmonyTarget {
+  token: string;
+  noticeId: string;
+}
+
+export interface HarmonyDelivery {
+  send(messages: HarmonyTarget[]): Promise<PushSendOutcome>;
 }

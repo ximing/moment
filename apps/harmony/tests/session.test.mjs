@@ -132,3 +132,25 @@ test('only transient failures may retain a previously authorized page',async()=>
   for(const code of [400,401,403,404,410]) assert.equal(transientFailure(new RequestError(code,'HTTP_'+code)),false)
   assert.equal(transientFailure(new Error('UNAUTHORIZED')),false)
 })
+
+test('expired credentials flush drafts under the previous identity, only voluntary logout requests deletion',async()=>{
+  const {api}=setup(rejected)
+  const seen=[]
+  api.beforeClear=(owner,explicit)=>seen.push([owner,explicit,api.userId,api.epoch])
+  await api.login('a@b.cn','password')
+  const epoch=api.epoch
+  await assert.rejects(api.get('/api/chains'))
+  assert.deepEqual(seen,[['A',false,'A',epoch]])
+  await api.login('a@b.cn','password')
+  api.logout()
+  assert.equal(seen[1][1],true)
+  assert.equal(api.userId,'')
+})
+test('a failed best-effort draft flush cannot block clearing credentials',async()=>{
+  const {api,state}=setup(rejected)
+  await api.login('a@b.cn','password')
+  api.beforeClear=()=>{ throw new Error('storage unavailable') }
+  api.logout()
+  assert.equal(state.cache,'')
+  assert.equal(api.userId,'')
+})

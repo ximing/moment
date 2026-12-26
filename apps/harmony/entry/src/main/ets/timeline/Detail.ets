@@ -1,10 +1,11 @@
 import { api, C, Nav, Header, confirmAction, toast, errorText } from '../core/Core'
+import { RequestError, transientFailure } from '../core/Session'
 import { relativeTime } from '../core/Time'
 import { iconLabel } from '../core/Icons'
 import { Avatar, Feedback, MomentBody, removeMoment, resolveCards, TimelineIcon } from './Cards'
 import { Movie, Gallery } from './Playback'
 import {
-  Moment, MediaItem, CommentRow, commentRows, Comments, EMOJIS, gallery, canEditMoment, photoRatio, reactionLabel, filterParam
+  Moment, MediaItem, CommentRow, commentRows, Comments, EMOJIS, gallery, canEditMoment, photoRatio, reactionLabel, filterParam, retainContent
 } from './TimelineModel'
 
 interface CommentInput { content: string }
@@ -46,6 +47,7 @@ export struct MomentPage {
   @State photoIndex: number = 0
   private gen: number = 0
   private commentGen: number = 0
+  private retryCommentsPage: boolean = false
 
   aboutToAppear(): void {
     this.reload()
@@ -78,6 +80,27 @@ export struct MomentPage {
     } catch { /* The native action menu rejects on cancel. */ }
   }
 
+  private clearDetail(reason: string, inaccessible: boolean): void {
+    if (inaccessible) AppStorage.setOrCreate('timelineTouched', this.routeId + ':removed:' + Date.now())
+    this.gen++
+    this.commentGen++
+    this.error = reason
+    this.galleryOpen = false
+    this.post = undefined
+    this.comments = []
+    this.cursor = ''
+    this.fetching = false
+  }
+
+  private accessLost(err: Error): boolean {
+    const reason = errorText(err)
+    if (!(err instanceof RequestError) || ![401, 403, 404, 410].includes(err.status)) return false
+    // A concurrently deleted comment doesn't imply that the entire moment is gone.
+    if (err.message === 'COMMENT_NOT_FOUND' || err.message === 'NOT_COMMENT_AUTHOR') return false
+    this.clearDetail(reason, true)
+    return true
+  }
+
   private async fetchPost(): Promise<void> {
     const gen = ++this.gen
     this.error = ''
@@ -86,9 +109,12 @@ export struct MomentPage {
       await resolveCards([item], true)
       if (gen === this.gen) this.post = item
     } catch (err) {
-      if (gen === this.gen) {
-        this.error = errorText(err as Error)
-        this.post = undefined
+      if (gen !== this.gen) return
+      const failure = err as Error
+      if (retainContent(transientFailure(failure), this.post?.id, this.routeId)) {
+        this.error = errorText(failure)
+      } else {
+        this.clearDetail(errorText(failure), !transientFailure(failure))
       }
     }
   }
@@ -96,7 +122,7 @@ export struct MomentPage {
   private async fetchComments(more: boolean = false): Promise<void> {
     if (more && (this.fetching || !this.cursor)) return
     const gen = ++this.commentGen
-    if (!more) this.cursor = ''
+    this.retryCommentsPage = more
     this.fetching = true
     this.commentError = ''
     try {
@@ -106,7 +132,7 @@ export struct MomentPage {
       this.comments = commentRows(this.comments, page.comments, more)
       this.cursor = page.nextCursor ?? ''
     } catch (err) {
-      if (gen === this.commentGen) this.commentError = errorText(err as Error)
+      if (gen === this.commentGen && !this.accessLost(err as Error)) this.commentError = errorText(err as Error)
     } finally {
       if (gen === this.commentGen) this.fetching = false
     }
@@ -125,7 +151,7 @@ export struct MomentPage {
       }
       await this.syncCard()
     } catch (err) {
-      toast(errorText(err as Error))
+      if (!this.accessLost(err as Error)) toast(errorText(err as Error))
     } finally {
       this.sending = false
     }
@@ -162,7 +188,7 @@ export struct MomentPage {
       // fetchComments invalidates any older page still in flight before the write.
       await Promise.all([this.syncCard(), this.fetchComments()])
     } catch (err) {
-      toast(errorText(err as Error))
+      if (!this.accessLost(err as Error)) toast(errorText(err as Error))
     } finally {
       this.sending = false
     }
@@ -227,7 +253,7 @@ export struct MomentPage {
     if (this.fetching) {
       LoadingProgress().width(28).height(28).color(C.action)
     } else if (this.commentError) {
-      Feedback({ message: this.commentError, button: '重试', action: () => this.fetchComments(this.cursor !== '') })
+      Feedback({ message: this.commentError, button: '重试', action: () => this.fetchComments(this.retryCommentsPage) })
     } else if (this.cursor) {
       Button('加载更多评论').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
         .onClick(() => this.fetchComments(true))
@@ -251,9 +277,12 @@ export struct MomentPage {
     Column() {
       Header({ title: '时刻详情', momentId: this.routeId,
         action: canEditMoment(this.post, api.userId) ? '更多' : '刷新', onAction: () => this.actions() })
-      if (this.error) {
-        Feedback({ message: this.error, button: '重试', action: () => this.reload() })
-      } else if (this.post) {
+      if (this.post) {
+        if (this.error) {
+          Text('更新失败，显示上次内容 · 重试').fontSize(14).fontColor(C.danger).backgroundColor(C.dangerSoft)
+            .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+            .onClick(() => this.reload())
+        }
         Scroll() {
           this.body()
         }.align(Alignment.Top).width('100%').layoutWeight(1)
@@ -264,6 +293,8 @@ export struct MomentPage {
           Button('发送').height(44).fontColor(C.actionFg).backgroundColor(C.action)
             .enabled(!this.sending && !!this.draft.trim()).onClick(() => this.comment())
         }.width('100%').padding(12).backgroundColor(C.surface)
+      } else if (this.error) {
+        Feedback({ message: this.error, button: '重试', action: () => this.reload() })
       } else {
         LoadingProgress().color(C.action).width(32).height(32)
       }

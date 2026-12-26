@@ -2,7 +2,7 @@ import { fileIo } from '@kit.CoreFileKit'
 import { http } from '@kit.NetworkKit'
 import { api } from '../core/Core'
 import { RequestError } from '../core/Session'
-import { Ticket, PartBatch, PartRequest, CompletedPart, uploadParts } from './Multipart'
+import { Ticket, PartBatch, PartRequest, CompletedPart, retryTransfer, uploadParts } from './Multipart'
 import { Asset, choose, photo, removeAsset } from './Capture'
 
 interface Complete { mediaId: string }
@@ -35,11 +35,13 @@ async function readPart(asset: Asset, start: number, length: number): Promise<Ar
 }
 
 // Signed object-store URLs must never receive the Moment authorization header.
-async function put(url: string, asset: Asset, offset: number, length: number, progress: Progress): Promise<string> {
+async function put(url: string, asset: Asset, offset: number, length: number, progress: Progress, attempts: number = 3): Promise<string> {
   if (!url.startsWith('https://')) throw new Error('上传地址无效')
+  const epoch = api.epoch
   const data = await readPart(asset, offset, length)
   let high = 0
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (epoch !== api.epoch) throw new Error('已取消上传')
     const request = http.createHttp()
     try {
       request.on('dataSendProgress', (info: http.DataSendProgressInfo) => {
@@ -59,14 +61,15 @@ async function put(url: string, asset: Asset, offset: number, length: number, pr
         const fields = response.header as Record<string, string>
         return fields['etag'] || fields['ETag'] || fields['Etag'] || ''
       }
-      if (status < 500) break
-    } catch {
+      if (status < 500) throw new RequestError(status, '媒体上传失败，请重新选择')
+    } catch (e) {
+      if (e instanceof RequestError) throw e
       // Network failures and 5xx may be retried with the same presigned URL.
     } finally {
       request.destroy()
     }
   }
-  throw new Error('媒体上传失败，请检查网络后重试')
+  throw new Error('NETWORK_ERROR')
 }
 
 async function transfer(asset: Asset, order: number, progress: Progress, epoch: number): Promise<string> {
@@ -77,7 +80,7 @@ async function transfer(asset: Asset, order: number, progress: Progress, epoch: 
   try {
     const body: CompleteRequest = { parts: [] }
     if (ticket.method === 'put' && ticket.url && asset.size <= 5 * 1024 * 1024) {
-      await put(ticket.url, asset, 0, asset.size, progress)
+      await put(ticket.url, asset, 0, asset.size, progress, 1)
     } else if (ticket.method === 'multipart') {
       body.parts = await uploadParts(ticket, asset.size, async (batch: PartRequest) => {
         if (api.epoch !== epoch) throw new Error('已取消上传')
@@ -98,19 +101,14 @@ async function transfer(asset: Asset, order: number, progress: Progress, epoch: 
   }
 }
 
-// Preserve RN's retry policy on presign, part URL and completion failures. Never
-// retry client errors or submit again after logout. PUT retries happen per range.
+// After the same signed URL has exhausted its retries, request a fresh
+// ticket for temporary failures only. Never repeat a moment POST here.
 export async function upload(asset: Asset, order: number, progress: Progress): Promise<string> {
   const epoch = api.epoch
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      return await transfer(asset, order, progress, epoch)
-    } catch (e) {
-      const retry = (e as Error).message === 'NETWORK_ERROR' || (e instanceof RequestError && e.status >= 500)
-      if (!retry || epoch !== api.epoch || attempt === 3) throw e as Error
-    }
-  }
-  throw new Error('上传失败，请重试')
+  return retryTransfer(() => {
+    progress(0)
+    return transfer(asset, order, progress, epoch)
+  }, () => epoch === api.epoch, (error: Error) => error instanceof RequestError ? error.status : 0)
 }
 
 // Shared by profile and chain appearance. The picker grants access only to

@@ -40,6 +40,7 @@ export struct SettingsPage {
   @State loading: boolean = true
   @State saving: boolean = false
   @State failure: string = ''
+  @State dictionaryProblem: string = ''
   @State members: Member[] = []
   @State invitations: Invitation[] = []
   @State generated: string = ''
@@ -260,6 +261,7 @@ export struct SettingsPage {
   private select(key: string): void {
     if (this.saving || this.current === key || !sections(this.chain?.myRole ?? '').includes(key)) return
     this.current = key
+    this.dictionaryProblem = ''
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
     this.loadSection()
   }
@@ -267,12 +269,15 @@ export struct SettingsPage {
   private async apply(task: () => Promise<void>, broadcast: boolean = false): Promise<void> {
     if (this.saving) return
     this.saving = true
+    this.dictionaryProblem = ''
     try {
       await task()
       if (broadcast) Nav.changed()
       else await this.loadSection()
     } catch (e) {
-      toast(errorText(e as Error))
+      if (this.current === 'tags' || this.current === 'people') {
+        this.dictionaryProblem = errorText(e as Error)
+      } else toast(errorText(e as Error))
       if ((e as Error).message === 'CHAIN_ROLE_INSUFFICIENT') this.reload()
     } finally {
       this.saving = false
@@ -360,14 +365,25 @@ export struct SettingsPage {
 
   private async removeOrLeave(): Promise<void> {
     const owner = this.owner()
+    const id = this.routeId
+    const epoch = api.epoch
     const prompt = owner ? '删除后所有成员都无法访问这条链和其中的时刻。此操作不可撤销。' :
       '退出后将无法继续查看或记录，除非再次被邀请。'
     if (this.saving || !await confirmAction((owner ? '删除' : '退出') + '「' + this.chain?.name + '」',
       prompt, owner ? '删除' : '退出')) return
+    if (!this.active || this.saving || id !== this.routeId || epoch !== api.epoch || owner !== this.owner()) return
     this.saving = true
     try {
       await api.delete<void>(owner ? this.path() : this.path() + '/members/' + api.userId)
-      if (this.active) Nav.home('chains', true)
+      if (epoch !== api.epoch) return
+      // DELETE is authoritative even if the next GET fails. Notify mounted lists
+      // before navigation and also prune the snapshot used by newly mounted tabs.
+      AppStorage.setOrCreate('removedChain', id + ':' + Date.now())
+      const cached = AppStorage.get<Chain[]>('chainList')
+      if (cached?.some((item: Chain) => item.id === id)) {
+        AppStorage.setOrCreate('chainList', cached.filter((item: Chain) => item.id !== id))
+      }
+      if (this.active && id === this.routeId) Nav.home('chains', true)
       else Nav.changed()
     } catch (e) {
       toast(errorText(e as Error))
@@ -693,6 +709,10 @@ export struct SettingsPage {
 
   @Builder
   private dictionary(person: boolean) {
+    if (this.dictionaryProblem) {
+      Text(this.dictionaryProblem).fontSize(14).lineHeight(20).fontColor(C.danger)
+        .backgroundColor(C.dangerSoft).borderRadius(12).padding(12).width('100%')
+    }
     this.hint(person ? '记下时刻时可以从这份名单里勾选和谁在一起。' : '给这条链的时刻加上标签，方便以后翻找。')
     Row({ space: 8 }) {
       TextInput({ text: person ? this.personName : this.tagName, placeholder: person ? '新人物' : '新标签' })

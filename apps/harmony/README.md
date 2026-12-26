@@ -10,7 +10,7 @@
 
 ## 窗口与状态
 
-[页面栈](entry/src/main/ets/pages/Index.ets)以稳定的页面标识保留当前列表、详情和编辑实例。切换底部或侧栏的一级页面后，已访问的页面保留筛选、排序和浏览位置。退出账号会清空这些页面。窗口变化仅更新[各栏的可用尺寸](entry/src/main/ets/core/Model.ts)。从列表进入详情和编辑，再收起手机，返回顺序仍为编辑、详情、列表。此保证适用于同一进程中的窗口重排。系统终止进程后不恢复未提交的草稿。
+[页面栈](entry/src/main/ets/pages/Index.ets)以稳定的页面标识保留当前列表、详情和编辑实例。切换底部或侧栏的一级页面后，已访问的页面保留筛选、排序和浏览位置。退出账号会清空这些页面。窗口变化仅更新[各栏的可用尺寸](entry/src/main/ets/core/Model.ts)。从列表进入详情和编辑，再收起手机，返回顺序仍为编辑、详情、列表。窗口重排时继续使用同一编辑器。系统结束进程后，可以从时刻流或「我」恢复本机已保存的草稿。
 
 | 可用空间 | 默认布局 |
 | --- | --- |
@@ -33,7 +33,7 @@
 | [模板视图](entry/src/main/ets/timeline/Views.ets) | 链首页显示协作者头像，搜索常驻，视图切换栏吸顶。支持成长曲线、里程碑、足迹地图、心情与行程分章。地图服务不可用时可通过位置列表进入详情 |
 | [发布和编辑](entry/src/main/ets/compose/) | 文字、图片、视频、语音与附图，系统拍摄和选择器，图片压缩、视频封面、重录和试听、日期与地点、人物、标签、结构化字段、换链与失败重试。附件分别显示上传进度，大视频分片读取，编辑时兼容旧媒体地址 |
 | [时刻详情](entry/src/main/ets/timeline/Detail.ets) | 原图查看、系统分享、相册或文件保存、语音暂停与进度定位、视频播放、转写、评论、表情与回应总数、作者编辑和删除菜单 |
-| [通知](entry/src/main/ets/pages/Inbox.ets) | 前台每 30 秒轮询，未读数、分页、单条和全部已读、目标跳转。延续 RN 的应用内通知范围，未增加系统推送 |
+| [通知](entry/src/main/ets/pages/Inbox.ets) | 前台每 30 秒轮询，未读数、分页、单条和全部已读、目标跳转。可在「我」中选择启用 [Push Kit 系统通知](PUSH.md)，站内消息仍独立工作 |
 | [问问时刻](entry/src/main/ets/pages/Assistant.ets) | 上下文提问、历史记录、新对话、删除、流式回答、停止、引用和导航。引用卡显示作者和记录当地时间。发送推荐问题时保留输入框里未发送的文字。重新打开会刷新所选对话，正在生成的回答会继续。邀请页面不提供入口 |
 
 [会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。登录凭据只交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。图标与配色取自 RN 和 `packages/icons`。共享资源变更后运行 `node scripts/resources.mjs`，同步图标、历史表情映射、颜色与 Markdown 解析器。
@@ -48,9 +48,17 @@
 - 从助手查看关联内容时保留编辑实例。即使助手打开正在编辑的同一条时刻，返回后仍能继续编辑。
 - 服务端返回字段校验错误时，客户端按字段和已知错误码生成提示。分享原图时，接收方取得文件而非下载地址。应用在一小时后清理分享缓存，进程中断时在下次分享时补清。
 
+## 鸿蒙系统功能
+
+- **桌面服务卡片**提供 2×2 和 2×4 两种尺寸。可打开最近发布的时刻、那年今日，或直接开始记录。默认只显示记录类型和往年条数。在「我 → 桌面卡片正文」确认后才展示最多 48 个字符。应用回前台、数据变化和前台定时检查都会更新已添加卡片。跨天后卡片会丢弃过期摘要，下一次打开应用时载入当天内容。
+- **分享接收**支持从系统分享面板导入文字、最多 9 张图片或单段视频。收到后在应用中点「打开」确认导入。正在编辑时先保留或放弃当前草稿。导入只进入编辑，发布仍需用户确认。参考[华为 Share Kit](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/share-kit-faq-0001/)。
+- **接续**使用系统 [UIAbility.onContinue](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-app-ability-uiability/)。两端应登录同一时刻账号。仅导出当前编辑的文字、时间、选中字段及必要标识，不传会话、私有文件和签名媒体地址。新选的本地附件需要在目标设备重新选择。目标设备会重新读取权限。录音、上传或无法保存时拒绝迁移。
+- **本机草稿**每个账号保留一份。输入后延迟 250 毫秒写入，在退到后台时补存，媒体保存在应用私有目录。系统强制终止前尚未完成的写入可能丢失。登录过期后，同一账号重新登录仍可恢复。确认放弃、发布成功、主动退出或主动修改密码会清理草稿。离线可继续已有草稿，发布需要联网。
+- **系统推送**默认关闭。仅用户同意后登记当前设备，锁屏文案不含家庭正文。站内消息与推送使用同一目标权限检查。推送点击被录音或上传拦截时暂不标已读。服务端须部署配套数据库迁移、通知任务和项目凭证，详见 [PUSH.md](PUSH.md)。
+
 ## 构建与签名
 
-包名暂设为 `plus.aimo.moment`，版本 0.1.0，兼容 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。macOS 脚本默认使用 `/Applications/DevEco-Studio.app/Contents`，自定义目录可通过 `DEVECO_HOME` 指定。工程没有第三方运行时依赖。
+应用包名为 `plus.aimo.moment`，版本 0.1.0，兼容 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。macOS 脚本默认使用 `/Applications/DevEco-Studio.app/Contents`，自定义目录可通过 `DEVECO_HOME` 指定。工程没有第三方运行时依赖。
 
 在本目录运行以下命令。每次构建都会更新 `entry/build/default/outputs/default/` 下的包。脚本按构建模式在 `build/artifacts/` 分别保留两份未签名 HAP。
 
@@ -61,7 +69,7 @@ BUILD_MODE=release bash scripts/build.sh
 BUILD_MODE=release node scripts/check-hap.mjs
 ```
 
-仓库未包含签名。未签名 HAP 无法直接安装。首次装机需先确认应用标识，再在 DevEco Studio 的 Project Structure → Signing Configs 配置与包名、设备相匹配的[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)。签名材料和本机路径只在本机维护。如需地图底图，核对应用在华为侧的 [Map Kit](https://developer.huawei.com/consumer/en/doc/harmonyOS-guides/map-presenting/) 配置。系统对 HTTPS 邀请链接的分发依赖域名关联，也支持粘贴邀请链接或通过 `moment://invites/<token>` 进入确认页。`moment://chains/<id>/settings` 和 `moment://chains/<id>/recaps/YYYY-MM` 分别打开链设置和月度回顾。录音或上传阻止跳转时，页面保留「打开」和「忽略」选项。
+仓库未包含签名。未签名 HAP 无法直接安装。首次装机请在 DevEco Studio 的 Project Structure → Signing Configs 配置与包名、设备相匹配的[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)。签名材料和本机路径只在本机维护。如需地图底图，核对应用在华为侧的 [Map Kit](https://developer.huawei.com/consumer/en/doc/harmonyOS-guides/map-presenting/) 配置。系统对 HTTPS 邀请链接的分发依赖域名关联，也支持粘贴邀请链接或通过 `moment://invites/<token>` 进入确认页。`moment://chains/<id>/settings` 和 `moment://chains/<id>/recaps/YYYY-MM` 分别打开链设置和月度回顾。录音或上传阻止跳转时，页面保留「打开」和「忽略」选项。
 
 ## 测试与预览
 
@@ -77,6 +85,8 @@ node scripts/preview.mjs hover /tmp/moment-hover.jpg 420x800
 node scripts/preview.mjs resize /tmp/moment-resize.jpg
 node scripts/preview.mjs related /tmp/moment-related.jpg 360x780 840x780
 node scripts/preview.mjs tabs /tmp/moment-tabs.jpg 360x780 840x780
+node scripts/preview.mjs timeline /tmp/moment-timeline.jpg
+node scripts/preview.mjs me /tmp/moment-me.jpg 280x640 1280x800
 node scripts/preview.mjs discard /tmp/moment-discard.jpg 360x780 840x780
 node scripts/preview.mjs citation /tmp/moment-citation.jpg 320x680 840x780
 node scripts/preview.mjs chain /tmp/moment-chain.jpg 320x680 720x800 1200x860
@@ -93,9 +103,24 @@ DARK=1 node scripts/preview.mjs detail /tmp/moment-tablet.jpg 1280x800
 
 `related` 模拟助手返回一条跳转事件，依次截图编辑页、助手、关联时刻和返回后的编辑页。检查首尾文字一致，第三张为关联详情。该预览使用离线事件，真实流式连接仍需联网测试。
 
+[时间线预览测试](tests/timeline-preview.mjs)在 280、320、360、720 vp 检查跨页权限、断网重试、并发刷新和 600 条模拟记录的分批渲染。DevEco Previewer 的文件接口不写盘，编辑场景在临时工程使用内存模拟。真实临时文件测试由 `tests/compose-storage.test.mjs` 执行。
+
+### 真机离线联调
+
+仅在专用调试设备上运行 `node scripts/preview.mjs device /private/tmp/moment-device-fixture.hap`。这会生成一个独立的未签名测试包，包含固定账号、示例数据及测试入口。使用时刻调试签名安装，测试后用相同签名的正常 Debug 包覆盖。测试包不可发版。普通包检查脚本会拒绝含有测试入口的产物。
+
+- 在编辑器输入一段示例文字，确认保存成功。结束进程并重新打开，点「继续编辑」，检查文字仍在。依次验证取消、保留草稿、确认放弃。
+- 从系统分享面板选「时刻」导入示例文字。测试入口和同机模拟接续说明见 [device-share.mjs](tests/device-share.mjs)。跨设备传输另需两台支持接续的真机。
+
 ### 真机验收
 
 - 用测试账号登录，核对跨端新增、编辑、权限、邀请、评论与通知。检查断网重试、刷新过期、改密登出和账号切换。
 - 拍照、录像、选图、录音、上传大视频和保存原图，检查系统授权与拒绝路径。重录时取消一次，再重录成功一次，确认试听与上传使用最新的有效录音。核对位置、地图底图、系统分享接收方能否打开原图、助手流式回答和应用市场更新。
 - 打开指定时刻并输入未发布文字，在外屏、内屏、分屏、旋转和悬停间切换。检查键盘、输入焦点、折痕、播放暂停、返回顺序和未发布文字。
-- 首版已完成 Debug 与 Release 未签名构建、离线测试和预览。上述设备、联网和华为服务环节留待签名后实测。
+
+### 2026-12-26 验收记录
+
+- MatePad（API 24）使用独立离线测试包，验证了双栏、卡片入口路由、拒绝定位后继续编辑、强制结束进程后的草稿恢复、取消、保留和放弃。通过系统分享面板向时刻导入示例文字，编辑器保留了原文。同机模拟接续已验证导出、接收确认与正文恢复。
+- 清理示例草稿后，用正常签名 Debug 包覆盖安装，确认登录页、空邮箱提示、注册页和系统返回。签名 Profile 仅绑定本次测试的 MatePad。
+- Previewer 在 360 和 840 vp 复核取消退出和确认放弃。折痕与悬停布局使用模拟窗口验收。两台设备间的系统接续、实体折叠屏、实际添加桌面卡片、真实账号联网、媒体权限与上传、地图底图及系统推送送达仍需实测。
+- 华为开发者中心已开通时刻基础推送。服务账号、数据库迁移与 HTTP 服务、worker 的部署步骤见 [推送接入说明](PUSH.md)。本次未部署生产服务。

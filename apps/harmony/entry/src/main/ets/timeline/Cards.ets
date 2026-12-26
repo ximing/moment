@@ -3,7 +3,7 @@ import { iconFile, iconLabel } from '../core/Icons'
 import { shortTime } from '../core/Time'
 import {
   Author, canEditMoment, Chain, MediaItem, Moment, Named, preview, reactions, reactionTotal, resolveMedia, summary,
-  summaryIcon, templatePlace, timeLabel, visuals
+  summaryIcon, templatePlace, timeLabel, visuals, mediaColumns
 } from './TimelineModel'
 import { Recording } from './Playback'
 
@@ -107,6 +107,7 @@ export struct MomentBody {
   @Prop item: Moment
   @Prop chain: Chain | undefined = undefined
   @Prop detail: boolean = false
+  @State mediaWidth: number = 0
   onPerson: (p: Named) => void = () => {}
   onPlace: (label: string) => void = () => {}
 
@@ -121,9 +122,9 @@ export struct MomentBody {
         ForEach(items, (entry: MediaItem) => {
           Stack() {
             Thumbnail({ item: entry })
-          }.width(items.length === 2 || items.length === 4 ? '50%' : '33.33%').aspectRatio(1).padding(2)
+          }.width((100 / mediaColumns(items.length, this.mediaWidth)).toFixed(2) + '%').aspectRatio(1).padding(2)
         }, (entry: MediaItem) => entry.id)
-      }.width('100%')
+      }.width('100%').onAreaChange((_old: Area, area: Area) => { this.mediaWidth = Number(area.width) })
     }
   }
 
@@ -192,10 +193,11 @@ export struct MomentBody {
       }
       if (!this.detail) {
         Row({ space: 8 }) {
+          Text(reactions(this.item)).fontSize(13).fontColor(C.muted).layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (reactionTotal(this.item) > 0) {
             Text(reactionTotal(this.item) + ' 次回应').fontSize(13).fontColor(C.muted)
           }
-          Text(reactions(this.item)).fontSize(13).fontColor(C.muted).layoutWeight(1)
           Text(this.item.commentCount ? this.item.commentCount + ' 条评论  ›' : '写评论  ›').fontSize(13).fontColor(C.muted)
         }.width('100%')
       }

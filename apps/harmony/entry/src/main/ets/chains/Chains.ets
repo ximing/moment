@@ -8,6 +8,7 @@ export { SettingsPage } from './Settings'
 @Component
 export struct ChainsPage {
   @StorageProp('revision') @Watch('reload') revision: number = 0
+  @StorageProp('removedChain') @Watch('removeChain') removedChain: string = ''
   @State items: Chain[] = []
   @State loading: boolean = false
   @State failure: string = ''
@@ -24,6 +25,16 @@ export struct ChainsPage {
     this.serial++
   }
 
+  private removeChain(): void {
+    const id = this.removedChain.split(':')[0]
+    if (!id) return
+    this.serial++
+    this.items = this.items.filter((item: Chain) => item.id !== id)
+    this.original = this.original.filter((item: Chain) => item.id !== id)
+    this.loading = false
+    this.sorting = false
+  }
+
   private async reload(): Promise<void> {
     const serial = ++this.serial
     this.sorting = false
@@ -31,7 +42,10 @@ export struct ChainsPage {
     this.failure = ''
     try {
       const result = await api.get<Chain[]>('/api/chains')
-      if (serial === this.serial) this.items = result
+      if (serial === this.serial) {
+        this.items = result
+        AppStorage.setOrCreate('chainList',result)
+      }
     } catch (e) {
       if (serial === this.serial) this.failure = errorText(e as Error)
     } finally {

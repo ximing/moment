@@ -1,3 +1,4 @@
+import { createHarmonyClient } from './harmony.js';
 import { Expo } from 'expo-server-sdk';
 import { config } from '../config.js';
 import { ExpoPushService } from './expo.js';
@@ -13,6 +14,7 @@ export function getPushService(): PushService {
       ? new Expo({ accessToken: config.EXPO_ACCESS_TOKEN })
       : new Expo();
     singleton = new ExpoPushService(expo);
+    singleton.harmony = createHarmonyClient(config.HARMONY_PUSH_PROJECT_ID, config.HARMONY_PUSH_ACCOUNT_FILE);
   }
   return singleton;
 }

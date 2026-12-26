@@ -88,6 +88,162 @@ export function filterParam(name: string, value?: string): string {
   return value ? '&' + name + '=' + encodeURIComponent(value) : ''
 }
 
+export function retainContent(transient: boolean, loaded: string | undefined, requested: string): boolean {
+  return transient && loaded === requested
+}
+
+export function previousResults(query: string, loading: boolean): string {
+  const chars = Array.from(query)
+  const phrase = chars.slice(0, 16).join('') + (chars.length > 16 ? '…' : '')
+  const previous = '显示上次「' + phrase + '」的结果'
+  return loading ? '搜索中，' + previous : '搜索失败，' + previous + ' · 重试'
+}
+
+// Keep only chain references for the anniversary badge, never cached moment bodies.
+interface Anniversary { year: number; chainIds: string[] }
+export class MemoryIndex {
+  private years: Anniversary[] = []
+
+  update(years: MemoryGroup[]): void {
+    this.years = years.map((group: MemoryGroup): Anniversary => {
+      return { year: group.year, chainIds: group.moments.map((m: Moment) => m.chainId) }
+    })
+  }
+
+  removeChain(id: string): void {
+    for (const group of this.years) {
+      group.chainIds = group.chainIds.filter((chainId: string) => chainId !== id)
+    }
+  }
+
+  label(date: string, allowed?: Set<string>): string {
+    let count = 0
+    let nearest = 0
+    for (const group of this.years) {
+      for (const id of group.chainIds) {
+        if (allowed && !allowed.has(id)) continue
+        if (!count) nearest = group.year
+        count++
+      }
+    }
+    return count ? (Number(date.slice(0, 4)) - nearest) + ' 年前的今天有 ' + count + ' 条时刻' : ''
+  }
+}
+
+export function compactPane(width: number, height: number): boolean {
+  return width < 352 || height < 420
+}
+
+export function headerCompose(mode: string, width: number, height: number): boolean {
+  return mode === 'feed' ? compactPane(width, height) : mode === 'chain' && height < 420 && width >= 320
+}
+
+export function mediaColumns(count: number, width: number): number {
+  if (count <= 2) return count
+  if (width >= 560 && count % 4 === 0) return 4
+  return count === 4 ? 2 : 3
+}
+
+export function writableChain(chain: Chain): boolean {
+  return chain.myRole === 'owner' || chain.myRole === 'editor'
+}
+
+// LazyForEach keys and outstanding reads are tracked per moment. A page append
+// cannot supersede an independent reaction refresh or replace an existing row.
+export class TimelineRows {
+  items: Moment[] = []
+  private indexes: Map<string, number> = new Map()
+  private keys: Map<string, number> = new Map()
+  private pending: Map<string, number> = new Map()
+  private sequence: number = 0
+  private withdrawn: Set<string> = new Set()
+  private removedChains: Set<string> = new Set()
+
+  // Don't let an older page reintroduce a deleted or inaccessible moment.
+  // The next request starts with up-to-date server permissions.
+  startPage(): void {
+    this.withdrawn.clear()
+    this.removedChains.clear()
+  }
+
+  withdraw(id: string): void {
+    this.withdrawn.add(id)
+  }
+
+  key(id: string): string {
+    return id + ':' + this.keys.get(id)
+  }
+
+  replace(rows: Moment[]): void {
+    this.pending.clear()
+    this.indexes.clear()
+    this.keys.clear()
+    this.items = []
+    this.append(rows)
+  }
+
+  append(rows: Moment[]): void {
+    for (const row of rows) {
+      if (this.withdrawn.has(row.id) || this.removedChains.has(row.chainId) || this.indexes.has(row.id)) continue
+      this.indexes.set(row.id, this.items.length)
+      this.keys.set(row.id, ++this.sequence)
+      this.items.push(row)
+    }
+  }
+
+  restrictTo(chains: Chain[]): boolean {
+    const allowed = new Set(chains.map((c: Chain) => c.id))
+    return this.retain((row: Moment) => allowed.has(row.chainId))
+  }
+
+  removeChain(id: string): boolean {
+    this.removedChains.add(id)
+    return this.retain((row: Moment) => row.chainId !== id)
+  }
+
+  private retain(keep: (row: Moment) => boolean): boolean {
+    const previous = this.items.length
+    let index = 0
+    for (const row of this.items) {
+      if (!keep(row)) {
+        this.indexes.delete(row.id)
+        this.keys.delete(row.id)
+        this.pending.delete(row.id)
+      } else {
+        this.items[index] = row
+        this.indexes.set(row.id, index++)
+      }
+    }
+    this.items.length = index
+    return previous !== index
+  }
+
+  begin(id: string): number {
+    if (!this.indexes.has(id)) return -1
+    const ticket = ++this.sequence
+    this.pending.set(id, ticket)
+    return ticket
+  }
+
+  complete(id: string, ticket: number, row?: Moment): number {
+    const index = this.indexes.get(id)
+    if (index === undefined || this.pending.get(id) !== ticket) return -1
+    this.pending.delete(id)
+    if (row) {
+      if (row.id !== id) return -1
+      this.items[index] = row
+      this.keys.set(id, ++this.sequence)
+    } else {
+      this.withdraw(id)
+      this.items.splice(index, 1)
+      this.indexes.delete(id)
+      this.keys.delete(id)
+      for (let i = index; i < this.items.length; i++) this.indexes.set(this.items[i].id, i)
+    }
+    return index
+  }
+}
+
 export class Filter {
   chainId: string = ''
   tagId: string = ''
@@ -190,7 +346,7 @@ export function summary(m: Moment, chain?: Chain): string {
   const p = m.payload
   if (!p || m.kind === 'standard') return ''
   const entry = milestone(m, chain)
-  let label = entry?.label ?? p.custom_label ?? p.topic ?? p.catalog_key ?? ''
+  let label = entry?.label ?? p.custom_label ?? p.topic ?? ''
   if (p.metric && typeof p.value === 'number') label = metricTitle(p.metric) + ' ' + p.value + (p.unit ?? '')
   return label === m.content.trim() ? '' : label
 }

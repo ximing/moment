@@ -5,11 +5,12 @@ import type {
   NotificationDto,
   NotificationListResponse,
 } from '@moment/dto';
-import { BadRequestError } from 'routing-controllers';
+import { BadRequestError, NotFoundError } from 'routing-controllers';
 import { Service } from 'typedi';
 import { db } from '../db/index.js';
-import { notifications, pushTokens, type Notification } from '../db/schema.js';
-import { logger } from '../utils/logger.js';
+import { harmonyPushTokens, notifications, outbox, pushTokens, type Notification } from '../db/schema.js';
+import { emitOutbox } from '../outbox/outbox.js';
+import { OUTBOX_PUSH_EXPO, OUTBOX_PUSH_HARMONY } from '../outbox/types.js';
 import type { PushService } from '../push/push-service.js';
 import { NOTIFICATION_REACTION_CREATED, type NotificationType } from './types.js';
 
@@ -73,6 +74,13 @@ export class NotificationService {
     };
   }
 
+  async getOne(userId: string, id: string): Promise<NotificationDto> {
+    const [row] = await db.select().from(notifications)
+      .where(and(eq(notifications.id, id), eq(notifications.userId, userId))).limit(1);
+    if (!row) throw new NotFoundError('NOTIFICATION_NOT_FOUND');
+    return this.toDto(row);
+  }
+
   /** 标已读：仅本人的行生效，混入他人 id 静默忽略（不报错、不泄露他人通知存在性）。 */
   async markRead(userId: string, input: MarkNotificationsReadInput): Promise<void> {
     await db
@@ -88,12 +96,12 @@ export class NotificationService {
    *    （换表情 = 新通知），其余 = (userId, type, momentId)；payload 无 momentId 时跳过去重直接插行
    *    （drizzle 的 json 列不可直接做 eq 条件，取出后应用层比对；type 为 varchar，
    *    已在 SQL 层 `eq(notifications.type, args.type)` 收窄，长链/老用户下不取回全量历史通知）；
-   * 2) push=true 时对**全量** userIds（而非仅新插行用户）查有效 push_tokens 批量推送
-   *    ——插行成功但 push 失败的整单重试时，补的是上轮漏掉的 push；
+   * 2) push=true 时全量 userIds 参与分发。启用鸿蒙时与站内通知同事务创建独立的渠道任务，
+   *    分别退避重试，避免重放已成功的渠道。未启用时保留原有 Expo 路径。
    * 3) send 返回的 invalidTokens 置 invalidated_at（spec §3 push_tokens）。
    */
   async fanoutNotifications(
-    deps: { push: PushService },
+    deps: { push: PushService; outboxId?: string },
     args: { userIds: string[]; type: NotificationType; payload: Record<string, unknown>; push: boolean }
   ): Promise<void> {
     if (args.userIds.length === 0) return;
@@ -101,14 +109,14 @@ export class NotificationService {
     const emoji = typeof args.payload.emoji === 'string' ? args.payload.emoji : null;
 
     const existingRows = await db
-      .select({ userId: notifications.userId, type: notifications.type, payload: notifications.payload })
+      .select({ id: notifications.id, userId: notifications.userId, type: notifications.type, payload: notifications.payload })
       .from(notifications)
       .where(and(inArray(notifications.userId, args.userIds), eq(notifications.type, args.type)));
     // 无 momentId 的类型不做去重（避免与所有历史无 momentId 通知误判）
-    const alreadyNotified =
+    const noticeIds =
       momentId === null
-        ? new Set<string>()
-        : new Set(
+        ? new Map<string, string>()
+        : new Map(
             existingRows
               .filter((r) => {
                 const p = r.payload as { momentId?: unknown; emoji?: unknown };
@@ -117,22 +125,67 @@ export class NotificationService {
                 if (args.type === NOTIFICATION_REACTION_CREATED) return p.emoji === emoji;
                 return true;
               })
-              .map((r) => r.userId)
+              .map((r) => [r.userId, r.id] as const)
           );
 
-    const insertTargets = args.userIds.filter((uid) => !alreadyNotified.has(uid));
-    if (insertTargets.length > 0) {
-      await db.insert(notifications).values(
-        insertTargets.map((uid) => ({
-          id: randomUUID(),
-          userId: uid,
-          type: args.type,
-          payload: args.payload,
-        }))
-      );
+    const inserts = args.userIds.filter((uid) => !noticeIds.has(uid)).map((userId) => {
+      const id = randomUUID();
+      noticeIds.set(userId, id);
+      return { id, userId, type: args.type, payload: args.payload };
+    });
+    if (args.push && deps.push.harmony) {
+      await db.transaction(async (tx) => {
+        if (deps.outboxId) {
+          // Serialize against an overlapping lease. This marker and the two tasks commit together.
+          const [source] = await tx.select({ payload: outbox.payload }).from(outbox)
+            .where(eq(outbox.id, deps.outboxId)).for('update');
+          if (!source) throw new Error('PUSH_SOURCE_MISSING');
+          const original = source.payload as Record<string, unknown>;
+          if (original._pushJobsQueued === deps.outboxId) return;
+          await tx.update(outbox).set({ payload: { ...original, _pushJobsQueued: deps.outboxId } })
+            .where(eq(outbox.id, deps.outboxId));
+        }
+        if (inserts.length) await tx.insert(notifications).values(inserts);
+        // Keep the current event's Expo snapshot even when a prior comment shares its inbox id.
+        const { title, body, data } = args.payload;
+        await emitOutbox(tx, OUTBOX_PUSH_EXPO, {
+          userIds: args.userIds, type: args.type, payload: { title, body, data },
+        });
+        // Re-resolve device bindings at delivery time. No token or private content enters this job.
+        await emitOutbox(tx, OUTBOX_PUSH_HARMONY, { notices: [...noticeIds] });
+      });
+      return;
     }
+    if (inserts.length) await db.insert(notifications).values(inserts);
+    if (args.push) await this.sendExpo(deps.push, args);
+  }
 
-    if (!args.push) return;
+  async sendHarmony(push: PushService, noticeIds: Map<string, string>): Promise<void> {
+    const delivery = push.harmony;
+    if (!delivery) throw new Error('HARMONY_PUSH_DISABLED');
+    try {
+      const rows = await db.select().from(harmonyPushTokens)
+        .where(inArray(harmonyPushTokens.userId, [...noticeIds.keys()]));
+      if (!rows.length) return;
+      const outcome = await delivery.send(rows.map((row) => ({
+        token: row.token, noticeId: noticeIds.get(row.userId)!,
+      })));
+      const invalid = new Set(outcome.invalidTokens);
+      // Re-registration allocates a fresh row id, so a late reply cannot evict a new binding.
+      const ids = rows.filter((row) => invalid.has(row.token)).map((row) => row.id);
+      if (ids.length) await db.delete(harmonyPushTokens).where(inArray(harmonyPushTokens.id, ids));
+    } catch (err) {
+      // Outbox persists errors. Discard provider messages, URLs and any device identifiers.
+      const code = err instanceof Error && /^HARMONY_PUSH_(?:TRANSPORT|REJECTED|[0-9]{8})$/.test(err.message)
+        ? err.message : 'HARMONY_PUSH_FAILED';
+      throw new Error(code);
+    }
+  }
+
+  async sendExpo(
+    push: PushService,
+    args: { userIds: string[]; type: NotificationType; payload: Record<string, unknown> }
+  ): Promise<void> {
     const tokenRows = await db
       .select()
       .from(pushTokens)
@@ -141,24 +194,19 @@ export class NotificationService {
 
     const title = typeof args.payload.title === 'string' ? args.payload.title : '时刻';
     const body = typeof args.payload.body === 'string' ? args.payload.body : '你有新的动态';
-    try {
-      const outcome = await deps.push.send(
-        tokenRows.map((t) => ({
-          to: t.expoToken,
-          title,
-          body,
-          data: { type: args.type, ...(args.payload.data as Record<string, unknown> | undefined) },
-        }))
-      );
-      if (outcome.invalidTokens.length > 0) {
-        await db
-          .update(pushTokens)
-          .set({ invalidatedAt: new Date() })
-          .where(inArray(pushTokens.expoToken, outcome.invalidTokens));
-      }
-    } catch (err) {
-      logger.error('push send failed; will retry via outbox', err);
-      throw err;
+    const outcome = await push.send(
+      tokenRows.map((t) => ({
+        to: t.expoToken,
+        title,
+        body,
+        data: { type: args.type, ...(args.payload.data as Record<string, unknown> | undefined) },
+      }))
+    );
+    if (outcome.invalidTokens.length > 0) {
+      await db
+        .update(pushTokens)
+        .set({ invalidatedAt: new Date() })
+        .where(inArray(pushTokens.expoToken, outcome.invalidTokens));
     }
   }
 

@@ -1,9 +1,10 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { Recording, Movie } from '../timeline/Playback'
 import { preview } from '../timeline/TimelineModel'
-import { C, errorText, toast } from '../core/Core'
+import { api, C, errorText, toast } from '../core/Core'
 import { Asset, choose, photo, removeAsset, video, VoiceRecorder } from './Capture'
-import { MediaRow, recordingItem, settleRecording } from './Draft'
+import { persistAsset } from './Local'
+import { ExifInfo, MediaRow, recordingItem, settleRecording } from './Draft'
 import { Slots } from './Multipart'
 import { FormChip } from './Fields'
 
@@ -23,7 +24,9 @@ export struct Attachments {
   @Prop progress: Slots = {}
   @State elapsed: number = 0
   onRemove: (id: string) => void = () => {}
-  onChange: (images: Asset[]) => void = () => {}
+  onChange: (items: ExifInfo[], added: number) => void = () => {}
+  private owner: string = ''
+  private epoch: number = 0
   @StorageProp('foreground') @Watch('focusChanged') foreground: boolean = true
   @StorageProp('topPage') @Watch('focusChanged') topPage: string = 'compose'
   private active: boolean = false
@@ -39,6 +42,8 @@ export struct Attachments {
 
   aboutToAppear(): void {
     this.active = true
+    this.owner = api.userId
+    this.epoch = api.epoch
   }
 
   aboutToDisappear(): void {
@@ -57,12 +62,13 @@ export struct Attachments {
     const movie = this.type === 'video'
     this.processing = '选择中…'
     const batch: Asset[] = []
+    const exif: ExifInfo[] = []
     try {
       const uris = await choose(movie, camera, movie ? 1 : this.slots())
       if (!uris.length || !this.active) return
       if (movie) {
         this.processing = '读取视频…'
-        const next = await video(uris[0])
+        const next = await persistAsset(this.owner, this.epoch, await video(uris[0]))
         if (!this.active) {
           removeAsset(next)
           return
@@ -73,7 +79,9 @@ export struct Attachments {
         for (let i = 0; i < uris.length && this.active; i++) {
           this.processing = '压缩 ' + (i + 1) + '/' + uris.length
           try {
-            batch.push(await photo(uris[i], true))
+            const info: ExifInfo = {}
+            exif.push(info)
+            batch.push(await persistAsset(this.owner, this.epoch, await photo(uris[i], true, info)))
           } catch {
             // Retain successful selections if one photo was corrupt or inaccessible.
           }
@@ -83,10 +91,13 @@ export struct Attachments {
           return
         }
         if (uris.length !== batch.length) toast('已跳过 ' + (uris.length - batch.length) + ' 张超限或无法读取的图片')
-        if (!batch.length) return
+        if (!batch.length) {
+          this.onChange(exif, 0)
+          return
+        }
         this.photos = this.photos.concat(batch)
       }
-      this.onChange(batch)
+      this.onChange(exif, movie ? 1 : batch.length)
     } catch (e) {
       if (this.active) toast(errorText(e as Error))
     } finally {
@@ -125,12 +136,13 @@ export struct Attachments {
     this.processing = '录音处理中…'
     try {
       const previous = this.recordingOrVideo
-      const clip = await this.recorder.finish(keep)
+      const take = await this.recorder.finish(keep)
+      const clip = take ? await persistAsset(this.owner, this.epoch, take) : undefined
       const next = settleRecording<Asset>(previous, clip, this.active, removeAsset)
       if (!this.active) return
       if (clip) {
         this.recordingOrVideo = next
-        this.onChange([])
+        this.onChange([], 1)
       } else if (!cancelled) {
         toast(this.recordingOrVideo ? '录音中断，保留了原录音' : '录音已中断，请重新录制')
       }
@@ -145,7 +157,7 @@ export struct Attachments {
     if (this.processing || this.recording) return
     removeAsset(this.recordingOrVideo)
     this.recordingOrVideo = undefined
-    this.onChange([])
+    this.onChange([], 0)
   }
 
   @Builder
@@ -175,7 +187,7 @@ export struct Attachments {
             } else {
               removeAsset(this.photos.find((p: Asset) => p.uri === uri))
               this.photos = this.photos.filter((p: Asset) => p.uri !== uri)
-              this.onChange([])
+              this.onChange([], 0)
             }
           })
       }

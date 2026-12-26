@@ -1,9 +1,13 @@
-import { registerPushTokenSchema, type UserProfile } from '@moment/dto';
-import { randomUUID } from 'node:crypto';
-import { Authorized, Body, CurrentUser, HttpCode, JsonController, OnUndefined, Post } from 'routing-controllers';
+import { harmonyInstallationId, registerHarmonyPushSchema, registerPushTokenSchema, type UserProfile } from '@moment/dto';
+import { createHash, randomUUID } from 'node:crypto';
+import { and, eq, ne } from 'drizzle-orm';
+import {
+  Authorized, Body, CurrentUser, Delete, Get, HttpCode, HttpError, JsonController, OnUndefined, Param, Post,
+} from 'routing-controllers';
 import { Service } from 'typedi';
 import { db } from '../db/index.js';
-import { pushTokens } from '../db/schema.js';
+import { getPushService } from '../push/factory.js';
+import { harmonyPushTokens, pushTokens } from '../db/schema.js';
 
 @JsonController('/devices')
 @Service()
@@ -31,5 +35,46 @@ export class DevicesController {
       .onDuplicateKeyUpdate({
         set: { userId: user.id, platform: input.platform, lastSeenAt: new Date(), invalidatedAt: null },
       });
+  }
+
+  @Get('/harmony-push')
+  @Authorized()
+  harmonyAvailability(): { enabled: boolean } {
+    return { enabled: !!getPushService().harmony };
+  }
+
+  @Post('/harmony-push')
+  @Authorized()
+  @HttpCode(204)
+  @OnUndefined(204)
+  async registerHarmony(@Body() body: unknown, @CurrentUser() user: UserProfile): Promise<void> {
+    if (!getPushService().harmony) throw new HttpError(503, 'HARMONY_PUSH_DISABLED');
+    const { installationId, token } = registerHarmonyPushSchema.parse(body);
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const row = { id: randomUUID(), userId: user.id, installationId, tokenHash, token, lastSeenAt: new Date() };
+    try {
+      await db.transaction(async (tx) => {
+        // Rotations replace the previous token. A sign-in on the same device rebinds it.
+        await tx.delete(harmonyPushTokens).where(and(
+          eq(harmonyPushTokens.installationId, installationId), ne(harmonyPushTokens.tokenHash, tokenHash),
+        ));
+        await tx.insert(harmonyPushTokens).values(row).onDuplicateKeyUpdate({ set: row });
+      });
+    } catch {
+      // Drizzle errors may include query parameters. Keep the token out of logs.
+      throw new HttpError(503, 'HARMONY_PUSH_UNAVAILABLE');
+    }
+  }
+
+  @Delete('/harmony-push/:installationId')
+  @Authorized()
+  @HttpCode(204)
+  @OnUndefined(204)
+  async unregisterHarmony(@Param('installationId') id: string, @CurrentUser() user: UserProfile): Promise<void> {
+    // Allow opt-out even if credentials have since been removed from this server.
+    const installation = harmonyInstallationId.parse(id);
+    await db.delete(harmonyPushTokens).where(and(
+      eq(harmonyPushTokens.installationId, installation), eq(harmonyPushTokens.userId, user.id),
+    ));
   }
 }

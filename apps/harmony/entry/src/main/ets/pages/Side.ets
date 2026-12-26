@@ -1,4 +1,5 @@
 import { api, C, Nav, errorText } from '../core/Core'
+import { transientFailure } from '../core/Session'
 
 interface Shortcut {
   id: string
@@ -11,14 +12,34 @@ interface Shortcut {
 @Component
 export struct Side {
   @StorageProp('revision') @Watch('refresh') revision: number = 0
+  @StorageProp('chainList') @Watch('syncChains') synced: Shortcut[] = []
+  @StorageProp('removedChain') @Watch('removeChain') removedChain: string = ''
   @State chains: Shortcut[] = []
   @State error: string = ''
   @State busy: boolean = true
   @Prop tab: string = ''
   private generation: number = 0
 
-  aboutToAppear(): void { this.refresh() }
+  aboutToAppear(): void {
+    this.chains = this.synced.slice()
+    this.refresh()
+  }
   aboutToDisappear(): void { this.generation++ }
+
+  private removeChain(): void {
+    const id = this.removedChain.split(':')[0]
+    if (!id) return
+    this.generation++
+    this.busy = false
+    this.chains = this.chains.filter((item: Shortcut) => item.id !== id)
+  }
+
+  private syncChains(): void {
+    this.generation++
+    this.busy = false
+    this.error = ''
+    this.chains = this.synced
+  }
 
   private async refresh(): Promise<void> {
     const n = ++this.generation
@@ -26,8 +47,12 @@ export struct Side {
     try {
       const chains = await api.get<Shortcut[]>('/api/chains')
       if (n === this.generation) this.chains = chains
-    } catch (e) { if (n === this.generation) this.error = errorText(e as Error) }
-    finally { if (n === this.generation) this.busy = false }
+    } catch (e) {
+      if (n === this.generation) {
+        if (!transientFailure(e as Error)) this.chains = []
+        this.error = errorText(e as Error)
+      }
+    } finally { if (n === this.generation) this.busy = false }
   }
 
   @Builder
@@ -57,7 +82,7 @@ export struct Side {
         if (this.tab !== 'chains') {
           Text('我的链').fontSize(18).fontWeight(FontWeight.Bold).fontColor(C.ink).width('100%').margin({top: 14})
           if (this.error) {
-            Text(this.error + ' · 重试').fontColor(C.danger).padding(12).onClick(() => this.refresh())
+            Text(this.error.includes('重试') ? this.error : this.error + ' · 重试').fontColor(C.danger).padding(12).onClick(() => this.refresh())
           } else if (!this.busy && !this.chains.length) {
             this.link('创建第一条链',$r('app.media.nav_plus'),'newChain')
           }
