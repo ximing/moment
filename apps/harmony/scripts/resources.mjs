@@ -1,4 +1,4 @@
-// Keep shared content and branding. Navigation uses system symbols, with local day/night palettes.
+// Synchronize shared content, keeping the native launcher artwork in AppScope. Navigation uses system symbols, with local day/night palettes.
 import { paper, night } from './appearance.mjs'
 import { lake } from './illustrations.mjs'
 import { writeFileSync, cpSync, mkdirSync } from 'node:fs'
@@ -7,7 +7,6 @@ import { EMOJI_TO_ICON } from '../../../packages/dto/src/icons.ts'
 
 const themes = [['base',paper],['dark',night]]
 const resources = 'entry/src/main/resources'
-cpSync('../app/assets/icon.png', 'AppScope/resources/base/media/logo.png')
 cpSync('../../packages/icons/svg', resources + '/rawfile/icons', {recursive: true})
 const icons = Object.entries(ICON_MANIFEST).map(([id,{file,label}])=> [id,{file,label}])
 for (const [emoji,id] of Object.entries(EMOJI_TO_ICON)) {
