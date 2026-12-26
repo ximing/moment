@@ -18,6 +18,8 @@ interface Persons { persons: Person[] }
 interface PersonInput { name: string; userId?: string }
 interface Address { name: string | null }
 
+const MODE_ICONS: Resource[] = [$r('sys.symbol.textformat'), $r('sys.symbol.picture'),
+  $r('sys.symbol.video'), $r('sys.symbol.mic')]
 const TYPES: string[] = ['text', 'media', 'video', 'voice']
 const LABELS: string[] = ['文字', '照片', '视频', '语音']
 
@@ -25,6 +27,7 @@ const LABELS: string[] = ['文字', '照片', '视频', '语音']
 export struct ComposePage {
   @Prop routeId: string = ''
   @Prop extra: string = ''
+  @State private compact: boolean = false
   @State private draft: Draft = new Draft()
   @State private selection: ChainDraft = new ChainDraft()
   @State private choices: Chain[] = []
@@ -625,82 +628,236 @@ export struct ComposePage {
   }
 
   private sectionText(key: string): string {
-    if (key === 'chain') return this.choices.find((c: Chain) => c.id === this.draft.chainId)?.name || '重新选择'
+    if (key === 'chain') return this.choices.find((c: Chain) => c.id === this.draft.chainId)?.name || '选择时光链'
     if (key === 'people') return this.selection.people.map((p: Person) => p.name).join('、') || '选择或添加'
     return this.tags.filter((t: Tag) => this.selection.tags.includes(t.id))
-      .map((t: Tag) => '#' + t.name).join('  ') || '选择标签'
+      .map((t: Tag) => t.name).join('、') || '选择标签'
+  }
+
+  private dateCaption(): string {
+    const date = new Date(this.draft.wall)
+    return date.getUTCFullYear() + '年' + (date.getUTCMonth() + 1) + '月'
+  }
+
+  private weekday(): string {
+    return '星期' + '日一二三四五六'.charAt(new Date(this.draft.wall).getUTCDay())
+  }
+
+  private hasTemplate(): boolean {
+    return !!this.manifest.momentFields?.length || (!!this.manifest.kinds?.length &&
+      (!this.editing || this.selection.kind !== 'standard'))
   }
 
   @Builder
-  section(key: string, title: string) {
-    Row({ space: 10 }) {
-      Text(title).fontSize(15).fontColor(C.ink).fontWeight(FontWeight.Medium)
-      Text(this.sectionText(key)).fontSize(14).fontColor(C.muted).layoutWeight(1).maxLines(2).textAlign(TextAlign.End)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.open === key ? '−' : '+').fontColor(C.tag).fontSize(20)
+  modes() {
+    Row() {
+      ForEach(TYPES, (kind: string, i: number) => {
+        Button({ type: ButtonType.Normal }) {
+          Column() {
+            Row({ space: this.compact ? 4 : 6 }) {
+              SymbolGlyph(MODE_ICONS[i]).fontSize(19).fontColor([this.draft.type === kind ? C.accent : C.muted])
+              Text(LABELS[i]).fontSize(this.compact ? 14 : 15).maxLines(1)
+                .fontWeight(this.draft.type === kind ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.draft.type === kind ? C.accent : C.muted)
+            }.height(42)
+            Row().height(3).width(24).borderRadius(2)
+              .backgroundColor(this.draft.type === kind ? C.action : Color.Transparent)
+          }.width('100%')
+        }
+        .layoutWeight(1).height(45).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
+        .accessibilityText((this.draft.type === kind ? '已选中，' : '') + LABELS[i])
+        .onClick(() => { this.changeType(kind) })
+      }, (kind: string) => kind)
+    }.width('100%')
+  }
+
+  @Builder
+  dateLine() {
+    Row({ space: 8 }) {
+      Row({ space: 10 }) {
+        Text(new Date(this.draft.wall).toISOString().slice(8, 10))
+          .fontSize(24).fontColor(C.ink).fontWeight(FontWeight.Medium)
+        Column({ space: 1 }) {
+          Text(this.dateCaption()).fontSize(12).fontColor(C.ink)
+          Row({ space: 8 }) {
+            Text(this.weekday()).fontSize(12).fontColor(C.muted)
+            if (this.draft.backfill()) {
+              Text('补记').fontSize(12).fontColor(C.accent)
+            }
+          }
+        }.alignItems(HorizontalAlign.Start)
+      }
+      .layoutWeight(1).constraintSize({ minHeight: 44 })
+      .accessibilityText('修改日期，' + this.dateCaption() + new Date(this.draft.wall).getUTCDate() + '日，' +
+        this.weekday() + (this.draft.backfill() ? '，补记' : ''))
+      .onClick(() => { this.pickDate() })
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.clock')).fontSize(18).fontColor([C.subtle])
+        Text(new Date(this.draft.wall).toISOString().slice(11, 16))
+          .fontSize(15).fontColor(C.muted).fontWeight(FontWeight.Medium)
+      }
+      .constraintSize({ minHeight: 44 })
+      .accessibilityText('修改时间，' + new Date(this.draft.wall).toISOString().slice(11, 16))
+      .onClick(() => { this.pickTime() })
+    }.width('100%')
+  }
+
+  @Builder
+  note() {
+    Column() {
+      this.dateLine()
+      Divider().color(C.line).margin({ top: 8, bottom: 14 })
+      TextArea({ text: this.draft.content, placeholder: this.draft.type === 'text' ? '这一刻，想记下什么？' : '写一句话（选填）' })
+        .width('100%').constraintSize({ minHeight: this.draft.type === 'text' ? 124 : 76, maxHeight: 320 })
+        .fontSize(16).lineHeight(25).fontColor(C.ink).placeholderColor(C.muted)
+        .backgroundColor(Color.Transparent).borderRadius(0).padding(0)
+        .maxLength(5000).onChange((text: string) => { this.mark(); this.draft.content = text })
+      if (this.missing) {
+        Column({ space: 4 }) {
+          Text('有 ' + this.missing + ' 个本地附件不可用，请重新选择。').fontSize(14).lineHeight(21).fontColor(C.danger)
+          Button('忽略缺失附件', { type: ButtonType.Normal }).fontSize(14).fontColor(C.danger).height(44)
+            .padding(0).backgroundColor(Color.Transparent).onClick(() => { this.skipMissing() })
+        }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(C.dangerSoft)
+        .borderRadius(12).margin({ bottom: 12 })
+      }
+      if (this.editing || this.draft.type !== 'text') {
+        Attachments({ editing: !!this.editing, type: this.draft.type, kept: this.draft.retained,
+          photos: $photos, recordingOrVideo: $recordingOrVideo, recording: $recording, processing: $busy,
+          progress: this.progress,
+          onChange: (items: ExifInfo[], added: number) => { this.mediaChanged(items, added) },
+          onRemove: (id: string) => {
+            this.draft.retained = this.draft.retained.filter((m: MediaRow) => m.id !== id)
+            this.mediaChanged([])
+          } })
+      }
+      Row({ space: 8 }) {
+        if (this.dirty) {
+          Row({ space: 5 }) {
+            if (this.draftHint === '草稿已保存在本机' || this.draftHint === '已恢复本机草稿') {
+              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(15).fontColor([C.muted])
+            }
+            Text(this.draftHint).fontSize(12).lineHeight(18)
+              .fontColor(this.draftHint.includes('失败') ? C.danger : C.muted)
+          }.layoutWeight(1).constraintSize({ minHeight: 40 }).onClick(() => { this.flush(!this.busy) })
+        } else {
+          Blank()
+        }
+        Text(this.draft.content.length + ' / 5000').fontSize(12)
+          .fontColor(this.draft.content.length === 5000 ? C.accent : C.muted)
+      }.width('100%').constraintSize({ minHeight: 40 }).margin({ top: 4 })
     }
-    .width('100%').constraintSize({ minHeight: 48 }).onClick(() => { this.open = this.open === key ? '' : key })
+    .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 4 })
+    .backgroundColor(C.surface).border({ width: 1, color: C.line, radius: 16 })
+  }
+
+  @Builder
+  section(key: string, title: string, symbol: Resource) {
+    Row({ space: 10 }) {
+      SymbolGlyph(symbol).fontSize(19).fontColor([this.open === key ? C.accent : C.subtle])
+      Text(title).fontSize(15).fontColor(C.ink).fontWeight(FontWeight.Medium)
+      Text(this.sectionText(key)).fontSize(14)
+        .fontColor(key === 'chain' && this.draft.chainId ? C.accent : C.muted)
+        .layoutWeight(1).maxLines(2).textAlign(TextAlign.End).textOverflow({ overflow: TextOverflow.Ellipsis })
+      SymbolGlyph(this.open === key ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+    }
+    .width('100%').constraintSize({ minHeight: 50 }).onClick(() => { this.open = this.open === key ? '' : key })
   }
 
   @Builder
   chainPicker() {
-    this.section('chain', this.editing ? '时光链' : '发布到')
-    if (this.accessIssue()) {
-      Button(this.accessIssue()).fontSize(14).height(44).fontColor(C.danger).backgroundColor(C.dangerSoft)
-        .enabled(!this.refreshing).onClick(() => { this.refreshChoices() })
-    }
-    if (this.open === 'chain') {
-      if (this.editing && this.choices.length > 1) {
-        Text('换链会清除原链的标签和人物。模板不同的链也会清空结构化内容，评论会保留。')
-          .fontSize(13).fontColor(C.muted)
-      }
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+    this.section('chain', this.editing ? '时光链' : '发布到', $r('sys.symbol.link'))
+    if (this.open === 'chain' && this.choices.length) {
+      Column({ space: 4 }) {
+        if (this.editing && this.choices.length > 1) {
+          Text('换链会清除原链的标签和人物。模板不同的链也会清空结构化内容，评论会保留。')
+            .fontSize(13).lineHeight(20).fontColor(C.muted).margin({ bottom: 6 })
+        }
         ForEach(this.choices, (c: Chain) => {
-          FormChip({ label: c.name, selected: c.id === this.draft.chainId, tap: () => { this.changeChain(c.id) } })
+          Row({ space: 8 }) {
+            Text(c.name).fontSize(15).fontColor(c.id === this.draft.chainId ? C.accent : C.ink)
+              .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (c.id === this.draft.chainId) {
+              SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontColor([C.accent])
+            }
+          }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+          .backgroundColor(c.id === this.draft.chainId ? C.wash : C.quiet).borderRadius(10)
+          .onClick(() => { this.changeChain(c.id) })
         }, (c: Chain) => c.id + ':' + c.name)
+      }.width('100%').alignItems(HorizontalAlign.Start).margin({ bottom: 12 })
+    }
+  }
+
+  @Builder
+  place() {
+    Row({ space: 10 }) {
+      SymbolGlyph($r('sys.symbol.local')).fontSize(19).fontColor([C.subtle])
+      TextInput({ text: this.draft.placeName, placeholder: '添加地点' }).layoutWeight(1).height(44)
+        .padding(0).borderRadius(0).backgroundColor(Color.Transparent)
+        .fontColor(C.ink).fontSize(15).placeholderColor(C.muted).maxLength(255)
+        .onChange((text: string) => { this.mark(); this.draft.setPlaceName(text) })
+      Button(this.draft.positionBusy ? '定位中…' : '定位', { type: ButtonType.Normal })
+        .fontColor(C.accent).height(44).constraintSize({ minWidth: 44 }).fontSize(14)
+        .padding(0).backgroundColor(Color.Transparent).borderRadius(8)
+        .onClick(() => { if (!this.draft.positionBusy) this.devicePlace(true) })
+    }.width('100%').constraintSize({ minHeight: 50 })
+    if (this.draft.coords) {
+      Row({ space: 8 }) {
+        Text(this.draft.coords.lat.toFixed(4) + ', ' + this.draft.coords.lng.toFixed(4))
+          .fontSize(13).fontColor(C.muted)
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([C.muted])
       }
+      .padding({ left: 12, right: 12 }).constraintSize({ minHeight: 40 })
+      .backgroundColor(C.quiet).borderRadius(10).margin({ bottom: 12 })
+      .accessibilityText('移除定位坐标').onClick(() => { this.mark(); this.draft.removeCoords() })
     }
   }
 
   @Builder
   personPicker() {
-    this.section('people', '和谁在一起')
+    this.section('people', '人物', $r('sys.symbol.person'))
     if (this.open === 'people') {
-      if (this.selection.people.length) {
+      Column({ space: 10 }) {
+        if (this.selection.people.length) {
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+            ForEach(this.selection.people, (p: Person) => {
+              FormChip({ label: p.name + (p.source === 'ai' ? ' · AI' : ''), selected: true, removable: true,
+                tap: () => { this.togglePerson(p) } })
+            }, (p: Person) => p.id + ':' + p.name)
+          }
+        }
+        Row({ space: 8 }) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([C.subtle])
+            TextInput({ text: this.search, placeholder: '搜索或输入姓名' }).layoutWeight(1).height(44)
+              .maxLength(50).fontColor(C.ink).fontSize(15).padding(0).borderRadius(0)
+              .placeholderColor(C.muted).backgroundColor(Color.Transparent)
+              .onChange((text: string) => { this.search = text }).onSubmit(() => { this.addPerson(this.search.trim()) })
+          }.layoutWeight(1).padding({ left: 12, right: 8 }).backgroundColor(C.quiet).borderRadius(10)
+          Button('添加', { type: ButtonType.Normal }).fontSize(14).fontColor(C.accent)
+            .padding(0).width(44).height(44).backgroundColor(Color.Transparent).borderRadius(8)
+            .enabled(!!this.search.trim()).onClick(() => { this.addPerson(this.search.trim()) })
+        }.width('100%')
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-          ForEach(this.selection.people, (p: Person) => {
-            FormChip({ label: p.name + (p.source === 'ai' ? ' · AI' : '') + ' ×', selected: true,
-              tap: () => { this.togglePerson(p) } })
+          ForEach(this.members.filter((m: Member) => matchesPerson(m.nickname, this.search)), (m: Member) => {
+            FormChip({ label: m.nickname + ' · 成员', selected: this.selection.people.some((p: Person) => p.userId === m.userId),
+              tap: () => { this.addPerson(m.nickname, m.userId) } })
+          }, (m: Member) => m.userId + ':' + m.nickname)
+          ForEach(this.persons.filter((p: Person) => matchesPerson(p.name, this.search) &&
+            !this.members.some((m: Member) => m.userId === p.userId)), (p: Person) => {
+            FormChip({ label: p.name, selected: this.selected(p.id), tap: () => { this.togglePerson(p) } })
           }, (p: Person) => p.id + ':' + p.name)
         }
-      }
-      Row({ space: 6 }) {
-        TextInput({ text: this.search, placeholder: '搜索或输入姓名' }).layoutWeight(1).height(46)
-          .maxLength(50).fontColor(C.ink).placeholderColor(C.muted).backgroundColor(C.fieldBg)
-          .onChange((text: string) => { this.search = text }).onSubmit(() => { this.addPerson(this.search.trim()) })
-        Button('添加').fontSize(14).fontColor(C.tag).backgroundColor(Color.Transparent).height(44)
-          .enabled(!!this.search.trim()).onClick(() => { this.addPerson(this.search.trim()) })
-      }
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        ForEach(this.members.filter((m: Member) => matchesPerson(m.nickname, this.search)), (m: Member) => {
-          FormChip({ label: m.nickname + ' · 成员', selected: this.selection.people.some((p: Person) => p.userId === m.userId),
-            tap: () => { this.addPerson(m.nickname, m.userId) } })
-        }, (m: Member) => m.userId + ':' + m.nickname)
-        ForEach(this.persons.filter((p: Person) => matchesPerson(p.name, this.search) &&
-          !this.members.some((m: Member) => m.userId === p.userId)), (p: Person) => {
-          FormChip({ label: p.name, selected: this.selected(p.id), tap: () => { this.togglePerson(p) } })
-        }, (p: Person) => p.id + ':' + p.name)
-      }
+      }.width('100%').alignItems(HorizontalAlign.Start).margin({ bottom: 12 })
     }
   }
 
   @Builder
   tagsPicker() {
-    this.section('tags', '标签')
+    this.section('tags', '标签', $r('sys.symbol.bookmark'))
     if (this.tagsReady && this.selection.unavailableTags(this.tags).length) {
-      Button('移除已失效的标签（' + this.selection.unavailableTags(this.tags).length + '）')
-        .fontSize(14).height(44).fontColor(C.danger).backgroundColor(C.dangerSoft)
-        .onClick(() => {
+      Button('移除已失效的标签（' + this.selection.unavailableTags(this.tags).length + '）', { type: ButtonType.Normal })
+        .fontSize(14).height(44).fontColor(C.danger).backgroundColor(C.dangerSoft).borderRadius(10)
+        .margin({ bottom: 12 }).onClick(() => {
           this.mark()
           const invalid = this.selection.unavailableTags(this.tags)
           this.selection.tags = this.selection.tags.filter((id: string) => !invalid.includes(id))
@@ -708,87 +865,56 @@ export struct ComposePage {
     }
     if (this.open === 'tags') {
       if (!this.tags.length) {
-        Text('这条链还没有标签，可在链设置中创建。').fontSize(14).fontColor(C.muted)
-      }
-      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        ForEach(this.tags, (t: Tag) => {
-          FormChip({ label: '#' + t.name, selected: this.selection.tags.includes(t.id),
-            tap: () => { this.toggleTag(t.id) } })
-        }, (t: Tag) => t.id + ':' + t.name)
+        Text('这条链还没有标签，可在链设置中创建。').fontSize(14).lineHeight(21).fontColor(C.muted)
+          .margin({ bottom: 12 })
+      } else {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+          ForEach(this.tags, (t: Tag) => {
+            FormChip({ label: t.name, selected: this.selection.tags.includes(t.id),
+              tap: () => { this.toggleTag(t.id) } })
+          }, (t: Tag) => t.id + ':' + t.name)
+        }.margin({ bottom: 12 })
       }
     }
   }
 
   @Builder
   metadata() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(6) } }) {
-      FormChip({ label: new Date(this.draft.wall).toISOString().slice(0, 10), tap: () => { this.pickDate() } })
-      FormChip({ label: new Date(this.draft.wall).toISOString().slice(11, 16), tap: () => { this.pickTime() } })
-      if (this.draft.backfill()) {
-        Text('补记').fontSize(13).fontColor(C.focus).backgroundColor(C.date).padding(6).borderRadius(8)
-      }
-    }
-    Row({ space: 6 }) {
-      TextInput({ text: this.draft.placeName, placeholder: '在哪里' }).layoutWeight(1).height(46)
-        .backgroundColor(C.fieldBg).maxLength(255).fontColor(C.ink).placeholderColor(C.muted)
-        .onChange((text: string) => { this.mark(); this.draft.setPlaceName(text) })
-      FormChip({ label: this.draft.positionBusy ? '定位中…' : '定位', tap: () => {
-        if (!this.draft.positionBusy) this.devicePlace(true)
-      } })
-    }
-    if (this.draft.coords) {
-      FormChip({ label: this.draft.coords.lat.toFixed(4) + ', ' + this.draft.coords.lng.toFixed(4) + '  ×',
-        tap: () => { this.mark(); this.draft.removeCoords() } })
-    }
-    this.personPicker()
-    Divider().color(C.line)
-    this.tagsPicker()
+    Column() {
+      this.chainPicker()
+      Divider().color(C.line).margin({ left: 29 })
+      this.place()
+      Divider().color(C.line).margin({ left: 29 })
+      this.personPicker()
+      Divider().color(C.line).margin({ left: 29 })
+      this.tagsPicker()
+    }.width('100%').backgroundColor(C.surface).padding({ left: 16, right: 16 })
+    .alignItems(HorizontalAlign.Start).border({ width: 1, color: C.line, radius: 16 })
   }
 
   @Builder
   compose() {
     Scroll() {
       Column({ space: 12 }) {
-        if (this.dirty) {
-          Text(this.draftHint).fontSize(13).fontColor(C.muted).onClick(() => { this.flush(!this.busy) })
-        }
-        if (this.missing) {
-          Text('有 ' + this.missing + ' 个本地附件不可用，请重新选择。').fontSize(14).fontColor(C.danger)
-          FormChip({ label: '忽略缺失附件', tap: () => { this.skipMissing() } })
-        }
-        this.chainPicker()
         if (!this.editing) {
-          Row({ space: 4 }) {
-            ForEach(TYPES, (kind: string, i: number) => {
-              Button(LABELS[i], { type: ButtonType.Normal }).fontSize(15).height(44).layoutWeight(1)
-                .fontColor(this.draft.type === kind ? C.bg : C.muted)
-                .backgroundColor(this.draft.type === kind ? C.ink : Color.Transparent)
-                .borderRadius(12).padding(0).onClick(() => { this.changeType(kind) })
-            }, (kind: string) => kind)
-          }.backgroundColor(C.secondaryBg).borderRadius(16).padding(4)
+          this.modes()
         }
-        TextArea({ text: this.draft.content, placeholder: this.draft.type === 'text' ? '这一刻…' : '配一句（可选）' })
-          .width('100%').constraintSize({ minHeight: 144, maxHeight: 320 }).fontSize(17).lineHeight(26)
-          .fontColor(C.ink).placeholderColor(C.muted).backgroundColor(C.surface).borderRadius(16).padding(14)
-          .maxLength(5000).onChange((text: string) => { this.mark(); this.draft.content = text })
-        if (this.editing || this.draft.type !== 'text') {
-          Attachments({ editing: !!this.editing, type: this.draft.type, kept: this.draft.retained,
-            photos: $photos, recordingOrVideo: $recordingOrVideo, recording: $recording, processing: $busy,
-            progress: this.progress,
-            onChange: (items: ExifInfo[], added: number) => { this.mediaChanged(items, added) },
-            onRemove: (id: string) => {
-              this.draft.retained = this.draft.retained.filter((m: MediaRow) => m.id !== id)
-              this.mediaChanged([])
-            } })
+        if (this.accessIssue()) {
+          Text(this.accessIssue()).fontSize(14).lineHeight(21).fontColor(C.danger)
+            .constraintSize({ minHeight: 44 }).width('100%').padding(12).backgroundColor(C.dangerSoft)
+            .borderRadius(12).enabled(!this.refreshing).onClick(() => { this.refreshChoices() })
         }
+        this.note()
         if (this.dictionaryError) {
-          Button('部分选项加载失败，点此重试').fontColor(C.danger).backgroundColor(C.dangerSoft).height(44)
+          Button('部分选项加载失败，点此重试', { type: ButtonType.Normal })
+            .fontColor(C.danger).backgroundColor(C.dangerSoft).height(44).borderRadius(12).width('100%')
             .fontSize(14).onClick(() => { this.loadOptions(this.draft.chainId) })
         }
+        this.metadata()
         if (this.draft.templateDropped) {
-          Text('目标链的模板不同，保存后将转成普通时刻。原模板字段不会保留。').fontSize(14).fontColor(C.muted)
-        } else if (this.manifest.kinds?.length || this.manifest.momentFields?.length) {
+          Text('目标链的模板不同，保存后将转成普通时刻。原模板字段不会保留。')
+            .fontSize(14).lineHeight(21).fontColor(C.muted)
+        } else if (this.hasTemplate()) {
           TemplateForm({ manifest: this.manifest, locked: !!this.editing, kind: this.selection.kind, chain: this.draft.chainId,
             data: this.selection.payload, changeKind: (kind: string) => {
               this.mark()
@@ -796,18 +922,17 @@ export struct ComposePage {
               this.selection.payload = {}
             }, changeData: (data: Payload) => { this.mark(); this.selection.payload = data } })
         }
-        Column({ space: 10 }) {
-          this.metadata()
-        }.width('100%').backgroundColor(C.surface).padding(14).alignItems(HorizontalAlign.Start).borderRadius(18)
       }
       .width('100%').constraintSize({ maxWidth: 720 }).alignItems(HorizontalAlign.Start)
-      .padding({ left: 16, right: 16, bottom: 32 }).enabled(!this.busy)
+      .padding({ left: this.compact ? 12 : 16, right: this.compact ? 12 : 16, top: this.editing ? 12 : 0, bottom: 32 })
+      .enabled(!this.busy)
     }.layoutWeight(1).width('100%').align(Alignment.Top)
+    .onAreaChange((_old: Area, area: Area) => { this.compact = Number(area.width) < 330 })
   }
 
   build() {
     Column() {
-      Header({ title: this.editing ? '编辑时刻' : '记下此刻',
+      Header({ primary: true, title: this.editing ? '编辑时刻' : '记下此刻',
         action: this.loading || this.problem || this.recording ? '' : this.busy ||
           (this.refreshFailed || !this.choices.length ? (this.dirty ? '存草稿' : '') : this.editing ? '保存' : '发布'),
         onAction: () => {
@@ -817,12 +942,17 @@ export struct ComposePage {
       if (this.loading) {
         LoadingProgress().width(38).height(38).color(C.action).margin(32)
       } else if (this.problem || (!this.refreshing && !this.refreshFailed && !this.draft.chainId && !this.dirty)) {
-        Text(this.problem || '还没有可以发布的时光链').fontSize(16).fontColor(C.muted).padding(32)
-        Button(this.problem ? '重新加载' : '新建时光链').height(46).fontColor(C.actionFg).backgroundColor(C.action)
-          .onClick(() => {
-            if (this.problem) this.load()
-            else Nav.replace('newChain')
-          })
+        Column({ space: 16 }) {
+          SymbolGlyph($r('sys.symbol.link')).fontSize(28).fontColor([C.subtle])
+          Text(this.problem || '还没有可以发布的时光链')
+            .fontSize(16).lineHeight(25).textAlign(TextAlign.Center).fontColor(C.muted)
+          Button(this.problem ? '重新加载' : '新建时光链', { type: ButtonType.Normal })
+            .height(44).fontSize(15).fontWeight(FontWeight.Medium).borderRadius(12)
+            .fontColor(C.actionFg).backgroundColor(C.action).onClick(() => {
+              if (this.problem) this.load()
+              else Nav.replace('newChain')
+            })
+        }.layoutWeight(1).justifyContent(FlexAlign.Center).padding(24).width('100%')
       } else {
         this.compose()
       }

@@ -65,8 +65,19 @@ class InboxService {
 
 export const inbox = new InboxService()
 
+function noticeIcon(type: string): Resource {
+  switch (type) {
+    case 'comment.created': return $r('sys.symbol.message')
+    case 'invite.created': return $r('sys.symbol.link')
+    case 'moment.created': return $r('sys.symbol.picture')
+    case 'recap.ready': return $r('sys.symbol.calendar')
+    default: return $r('sys.symbol.bell')
+  }
+}
+
 @Component
 export struct Inbox {
+  @State narrow: boolean = false
   @StorageProp('notices') rows: Notice[] = []
   @StorageProp('unread') unread: number = 0
   @StorageProp('hasMore') more: boolean = false
@@ -94,48 +105,87 @@ export struct Inbox {
     if (to) Nav.open(to.page,to.id)
   }
 
+  @Builder
+  private message(n: Notice) {
+    Row({ space: 12 }) {
+      Stack() {
+        SymbolGlyph(noticeIcon(n.type)).fontSize(20).fontColor([n.readAt ? C.muted : C.accent])
+      }.width(36).height(36).borderRadius(12).backgroundColor(n.readAt ? C.quiet : C.wash)
+      Column({ space: 4 }) {
+        Row({ space: 10 }) {
+          Text(noticeTitle(n)).fontColor(C.ink).fontWeight(n.readAt ? FontWeight.Regular : FontWeight.Medium)
+            .fontSize(16).lineHeight(24).layoutWeight(1)
+          if (!n.readAt) {
+            Circle().width(8).height(8).fill(C.action).accessibilityText('未读')
+          }
+        }.width('100%')
+        if (typeof n.payload.body === 'string' && n.payload.body && n.payload.body !== noticeTitle(n)) {
+          Text(n.payload.body).fontSize(15).lineHeight(23).fontColor(C.muted)
+        }
+        Row() {
+          Text(relativeTime(n.createdAt)).fontSize(12).lineHeight(18).fontColor(C.muted).layoutWeight(1)
+          if (noticeTarget(n)) {
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+          }
+        }.width('100%').margin({ top: 2 })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Top).borderRadius(16)
+      .padding({ left: this.narrow ? 12 : 16, right: this.narrow ? 12 : 16, top: 12, bottom: 12 })
+      .backgroundColor(C.surface).border({ color: C.line, width: 1 }).onClick(() => this.open(n))
+  }
+
   build() {
     Column() {
-      Header({title: '通知',back: false,action: this.busy && this.operation === 'read' ? '标记中…' : this.unread ? '全部已读' : '刷新',
-        onAction: () => this.run(this.unread ? 'read' : 'first')})
+      Header({ title: '通知', back: false,
+        action: this.busy && this.operation === 'read' ? '标记中…' : this.unread ? '全部已读' : '刷新',
+        onAction: () => this.run(this.unread ? 'read' : 'first') })
       if (this.error) {
-        Text(this.error + ' · 重试').fontColor(C.danger).padding(16).onClick(() => this.run('first'))
+        Row({ space: 12 }) {
+          Text(this.error).fontColor(C.danger).fontSize(14).lineHeight(21).layoutWeight(1)
+          Button('重试', { type: ButtonType.Normal }).height(44).borderRadius(12).fontSize(14)
+            .backgroundColor(C.dangerSoft).fontColor(C.danger).onClick(() => this.run('first'))
+        }.padding({ left: 16, right: 16, bottom: 8 }).width('100%')
       }
-      Refresh({refreshing: this.busy && this.operation === 'first'}) {
-        List({space: 10}) {
-          ForEach(this.rows,(n: Notice) => {
-            ListItem() {
-              Row({space: 12}) {
-                Circle().width(9).height(9).fill(n.readAt ? C.line : C.action)
-                Column({space: 6}) {
-                  Text(noticeTitle(n)).fontColor(C.ink).fontWeight(FontWeight.Bold).fontSize(16)
-                  if (typeof n.payload.body === 'string' && n.payload.body) { Text(n.payload.body).fontSize(15).fontColor(C.ink) }
-                  Text(relativeTime(n.createdAt)).fontSize(12).fontColor(C.muted)
-                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-              }.width('100%').padding(16).borderRadius(16).backgroundColor(n.readAt ? C.surface : C.date)
-                .onClick(() => this.open(n))
-            }
-          },(n: Notice) => [n.id,n.readAt,noticeTitle(n),n.payload.body,relativeTime(n.createdAt)].join('|'))
+      Refresh({ refreshing: this.busy && this.operation === 'first' }) {
+        List({ space: 12 }) {
+          ForEach(this.rows, (n: Notice) => {
+            ListItem() { this.message(n) }
+          }, (n: Notice) => [n.id, n.type, n.readAt, noticeTitle(n), n.payload.body, relativeTime(n.createdAt)].join('|'))
           if (this.busy && (this.operation === 'more' || !this.rows.length)) {
             ListItem() {
-              Text('加载中…').width('100%').textAlign(TextAlign.Center).fontSize(15).fontColor(C.muted).padding(16)
+              Row() {
+                LoadingProgress().width(28).height(28).color(C.action).accessibilityText('加载通知')
+              }.height(64).width('100%').justifyContent(FlexAlign.Center)
             }
           }
           if (!this.rows.length && !this.error && !this.busy) {
             ListItem() {
-              Text('还没有新消息').width('100%').textAlign(TextAlign.Center).fontSize(17).fontColor(C.muted).padding(36)
+              Column({ space: 12 }) {
+                Stack() {
+                  SymbolGlyph($r('sys.symbol.bell')).fontSize(21).fontColor([C.accent])
+                }.width(44).height(44).borderRadius(14).backgroundColor(C.wash)
+                Text('还没有通知').fontSize(19).fontWeight(FontWeight.Medium).fontColor(C.ink)
+                Text('收到邀请、评论或回应时，你会在这里看到。')
+                  .textAlign(TextAlign.Center).fontSize(15).lineHeight(23).fontColor(C.muted)
+              }.width('100%').padding({ top: 56, left: 16, right: 16 })
             }
           }
           if (this.more && !this.busy) {
             ListItem() {
-              Button('查看更多').width('100%').height(46).backgroundColor(C.surface).fontColor(C.tag)
+              Button('查看更多', { type: ButtonType.Normal }).width('100%').height(44)
+                .fontSize(15).fontColor(C.accent).backgroundColor(Color.Transparent).borderRadius(12)
                 .onClick(() => this.run('more'))
             }
           }
-        }.width('100%').height('100%').padding({left: 14,right: 14}).onReachEnd(() => {
-          if (this.more) this.run('more')
-        })
+        }.width('100%').height('100%')
+          .padding({ left: this.narrow ? 12 : 16, right: this.narrow ? 12 : 16, top: 8, bottom: 24 })
+          .onReachEnd(() => {
+            if (this.more) this.run('more')
+          })
       }.layoutWeight(1).onRefreshing(() => this.run('first'))
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor(C.bg)
+      .onAreaChange((_old: Area, area: Area) => {
+        if (Number(area.width) > 0) this.narrow = Number(area.width) < 330
+      })
   }
 }

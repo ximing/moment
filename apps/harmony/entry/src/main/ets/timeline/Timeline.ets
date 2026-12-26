@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI'
 import { C, api, Nav, Header, errorText } from '../core/Core'
 import { transientFailure } from '../core/Session'
 import {
@@ -5,7 +6,7 @@ import {
   Recap, Recaps, recapLabel, searchSummary, TagList, ViewDef, TimelineRows, writableChain, previousResults,
   retainContent, compactPane, headerCompose
 } from './TimelineModel'
-import { Feedback, MomentCard, resolveCards } from './Cards'
+import { Feedback, MomentCard, resolveCards, TimelineIcon } from './Cards'
 import { ChainMark, MemberMark, swatch } from '../chains/Identity'
 import { fallbackColor, Member } from '../chains/ChainModel'
 import { AggregatePane } from './Views'
@@ -76,12 +77,22 @@ function tabKey(tab: ViewDef): string {
 struct FilterPill {
   @Prop label: string
   @Prop selected: boolean
+  @Prop removable: boolean = false
   tap: () => void = () => {}
 
   build() {
-    Button(this.label).height(44).constraintSize({ maxWidth: 216 }).fontSize(14)
-      .fontColor(this.selected ? C.bg : C.ink).backgroundColor(this.selected ? C.ink : C.surface)
-      .border({ width: 1, color: this.selected ? C.ink : C.line }).onClick(() => this.tap())
+    Stack() {
+      Row({ space: 5 }) {
+        Text(this.label).fontSize(14).fontWeight(this.selected ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.selected ? C.accent : C.muted).constraintSize({ maxWidth: 174 })
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.removable) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([C.accent])
+        }
+      }.height(32).padding({ left: 12, right: 12 }).borderRadius(10)
+        .backgroundColor(this.selected ? C.wash : Color.Transparent)
+    }.height(44).onClick(() => this.tap())
+      .accessibilityText((this.removable ? '清除筛选，' : '') + this.label + (this.selected ? '，已选中' : ''))
   }
 }
 
@@ -92,21 +103,26 @@ struct ChainFilter {
   tap: () => void = () => {}
 
   build() {
-    Row({ space: 7 }) {
-      if (this.item.avatarUrl) {
-        Image(this.item.avatarUrl).width(28).height(28).borderRadius(14).objectFit(ImageFit.Cover)
-      } else {
-        Stack() {
-          if (this.item.icon) {
-            Text(this.item.icon).fontSize(16)
-          }
-        }.width(this.item.icon ? 28 : 12).height(this.item.icon ? 28 : 12).borderRadius(14)
-          .backgroundColor(swatch(this.item.color || fallbackColor(this.item.id)))
-      }
-      Text(this.item.name).fontSize(14).fontColor(this.selected ? C.bg : C.ink)
-        .constraintSize({ maxWidth: 156 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.height(44).padding({ left: 10, right: 14 }).borderRadius(22).backgroundColor(this.selected ? C.ink : C.surface)
-      .border({ width: 1, color: this.selected ? C.ink : C.line }).onClick(() => this.tap())
+    Stack() {
+      Row({ space: 6 }) {
+        if (this.item.avatarUrl) {
+          Image(this.item.avatarUrl).width(22).height(22).borderRadius(11).objectFit(ImageFit.Cover)
+        } else {
+          Stack() {
+            Circle().width('100%').height('100%').fill(swatch(this.item.color || fallbackColor(this.item.id)))
+              .opacity(this.item.icon ? 0.15 : 1)
+            if (this.item.icon) {
+              TimelineIcon({ value: this.item.icon, iconSize: 14 })
+            }
+          }.width(this.item.icon ? 22 : 9).height(this.item.icon ? 22 : 9).borderRadius(11)
+            .clip(true)
+        }
+        Text(this.item.name).fontSize(14).fontColor(this.selected ? C.accent : C.ink)
+          .fontWeight(this.selected ? FontWeight.Medium : FontWeight.Normal)
+          .constraintSize({ maxWidth: 132 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.height(32).padding({ left: 8, right: 10 }).borderRadius(10)
+        .backgroundColor(this.selected ? C.wash : Color.Transparent)
+    }.height(44).onClick(() => this.tap())
       .accessibilityText(this.item.name + (this.selected ? '，已选中' : ''))
   }
 }
@@ -126,6 +142,8 @@ struct Timeline {
   @State rowCount: number = 0
   @State tripRows: Moment[] = []
   @State compact: boolean = false
+  @State filterMenu: boolean = true
+  @State inset: number = 16
   @State writeInHeader: boolean = false
   @State displayedQuery: string = ''
   @StorageProp('chainList') @Watch('sharedChainsChanged') sharedChains: Chain[] = []
@@ -465,11 +483,21 @@ struct Timeline {
   }
 
   @Builder
-  banner(label: () => string, tap: () => void) {
-    Row({ space: 8 }) {
-      Text(label()).fontSize(14).fontColor(C.focus).layoutWeight(1)
-      Text('›').fontSize(22).fontColor(C.focus)
-    }.width('100%').padding(14).backgroundColor(C.date).borderRadius(16).onClick(() => tap())
+  memoryBanner() {
+    Stack({ alignContent: Alignment.End }) {
+      Image($r('app.media.landscape')).objectFit(ImageFit.Cover).width('50%').height(66)
+        .constraintSize({ maxWidth: 158 }).accessibilityLevel('no')
+      Column({ space: 5 }) {
+        Row({ space: 4 }) {
+          Text('那年今日').fontSize(16).fontWeight(FontWeight.Medium).fontColor(C.accent)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.accent])
+        }
+        Text(this.memoryLabel).fontSize(12).lineHeight(17).fontColor(C.ink)
+          .maxLines(2).constraintSize({ maxWidth: '62%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: this.inset })
+    }.width('100%').height(66).backgroundColor(C.wash).borderRadius(16).clip(true)
+      .accessibilityGroup(true).accessibilityText('那年今日，' + this.memoryLabel)
+      .onClick(() => Nav.open('memories', this.today))
   }
 
   @Builder
@@ -491,20 +519,60 @@ struct Timeline {
   }
 
   @Builder
-  feedFilters() {
-    Scroll() {
-      Row({ space: 8 }) {
-        FilterPill({ label: '全部', selected: !this.criteria.chainId, tap: () => this.selectChain('') })
-        ForEach(this.chains, (c: Chain) => {
-          ChainFilter({ item: c, selected: this.criteria.chainId === c.id, tap: () => this.selectChain(c.id) })
-        }, (c: Chain) => c.id + c.name + c.icon + c.color + c.avatarUrl)
-      }
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
-    if (this.memoryLabel) {
-      this.banner(() => this.memoryLabel, () => Nav.open('memories', this.today))
+  chainMenu() {
+    Menu() {
+      MenuItem({ content: '全部时光链' }).selected(!this.criteria.chainId).selectIcon(true)
+        .onClick(() => this.selectChain(''))
+      ForEach(this.chains, (chain: Chain) => {
+        MenuItem({ content: chain.name }).selected(this.criteria.chainId === chain.id).selectIcon(true)
+          .onClick(() => this.selectChain(chain.id))
+      }, (chain: Chain) => chain.id + chain.name)
     }
+  }
+
+  @Builder
+  feedFilters() {
+    Row({ space: 8 }) {
+      if (this.filterMenu) {
+        Row() {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(16).fontColor([C.muted])
+              Text(this.chains.find((c: Chain) => c.id === this.criteria.chainId)?.name || '全部时光链')
+                .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.criteria.chainId ? C.accent : C.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+              SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(12).fontColor([C.muted])
+            }.height(32).padding({left: 12,right: 12}).borderRadius(16).backgroundColor(C.surface)
+          }.height(44).borderRadius(18).padding(0).backgroundColor(Color.Transparent)
+            .bindMenu(this.chainMenu)
+        }.layoutWeight(1)
+      } else {
+        Scroll() {
+          Row({ space: 2 }) {
+            FilterPill({ label: '全部', selected: !this.criteria.chainId, tap: () => this.selectChain('') })
+            ForEach(this.chains, (c: Chain) => {
+              ChainFilter({ item: c, selected: this.criteria.chainId === c.id, tap: () => this.selectChain(c.id) })
+            }, (c: Chain) => c.id + c.name + c.icon + c.color + c.avatarUrl)
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
+          .fadingEdge(true,{ fadingEdgeLength: LengthMetrics.vp(14) })
+        Divider().vertical(true).height(16).color(C.line)
+      }
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.sort')).fontSize(16).fontColor([C.subtle])
+        Text(this.criteria.published ? '发布时间' : '发生时间').fontColor(C.muted).fontSize(13)
+      }.height(44).accessibilityGroup(true)
+        .accessibilityText(this.criteria.published ? '按发布时间排序，点击切换' : '按发生时间排序，点击切换')
+        .onClick(() => {
+          this.criteria.published = !this.criteria.published
+          this.restart()
+        })
+    }.width('100%')
     if (this.tags.length) {
       this.selectTags()
+    }
+    if (this.memoryLabel) {
+      this.memoryBanner()
     }
   }
 
@@ -512,7 +580,7 @@ struct Timeline {
   chainIntro() {
     if (this.chain!.coverUrl && this.chain!.coverUrl !== this.failedCover) {
       ForEach([this.chain!.coverUrl!], (url: string) => {
-        Image(url).objectFit(ImageFit.Cover).width('100%').aspectRatio(2.4).borderRadius(20)
+        Image(url).objectFit(ImageFit.Cover).width('100%').aspectRatio(2.4).borderRadius(16)
           .onError(() => { this.failedCover = url })
       }, (url: string) => url)
     }
@@ -522,7 +590,7 @@ struct Timeline {
       Column({ space: 4 }) {
         Text(this.chain!.description || this.chain!.name).fontSize(15).fontColor(C.ink).maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.chain!.memberCount + ' 位成员  ›').fontSize(13).fontColor(C.muted)
+        Text(this.chain!.memberCount + ' 位成员').fontSize(13).fontColor(C.muted)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Row() {
         ForEach((this.chain!.membersPreview ?? []).slice(0, this.compact ? 2 : 4), (member: Member, i: number) => {
@@ -530,11 +598,17 @@ struct Timeline {
             .margin({ left: i === 0 ? 0 : -8 }).zIndex(4 - i)
         }, (member: Member) => member.userId + member.nickname + member.avatarUrl)
       }.height(44).accessibilityText(this.chain!.memberCount + ' 位协作人')
-    }.width('100%').onClick(() => Nav.open('settings', this.chain!.id, 'members'))
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+    }.width('100%').padding({ top: 4, bottom: 4 }).onClick(() => Nav.open('settings', this.chain!.id, 'members'))
     if (recapLabel(this.latest)) {
-      this.banner(() => recapLabel(this.latest), () => {
-        if (this.latest) Nav.open('recap', this.routeId, this.latest.period)
-      })
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.calendar')).fontSize(19).fontColor([C.accent])
+        Text(recapLabel(this.latest)).layoutWeight(1).fontSize(15).fontColor(C.ink).fontWeight(FontWeight.Medium)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+      }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 12 })
+        .backgroundColor(C.wash).borderRadius(16).onClick(() => {
+          if (this.latest) Nav.open('recap', this.routeId, this.latest.period)
+        })
     }
   }
 
@@ -549,14 +623,14 @@ struct Timeline {
           }, (v: ViewDef) => tabKey(v))
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
-        .backgroundColor(C.bg).padding({ top: 4, bottom: 8 })
+        .backgroundColor(C.bg).padding({ top: 2, bottom: 6 })
     }
   }
 
   @Builder
   filters() {
-    Column({ space: 10 }) {
-      if (this.mode === 'feed') {
+    Column({ space: 6 }) {
+      if (this.mode === 'feed' && (this.chains.length || this.criteria.chainId || this.rowCount)) {
         this.feedFilters()
       } else if (this.mode === 'chain' && this.chain) {
         this.chainIntro()
@@ -565,18 +639,18 @@ struct Timeline {
         Feedback({ message: this.metadataError, button: '重新加载', action: () => this.reload() })
       }
       if (this.parsed) {
-        Text(this.parsed).fontSize(14).fontColor(C.muted)
+        Text(this.parsed).fontSize(13).lineHeight(20).fontColor(C.muted)
       }
       if ((this.person || this.criteria.place) && (this.view === 'timeline' || this.view === 'trips')) {
         Flex({ wrap: FlexWrap.Wrap }) {
           if (this.person) {
-            FilterPill({ label: this.person!.name + ' ×', selected: true, tap: () => {
+            FilterPill({ label: this.person!.name, removable: true, selected: true, tap: () => {
               this.person = undefined
               this.restart()
             } })
           }
           if (this.criteria.place) {
-            FilterPill({ label: this.criteria.place + ' ×', selected: true, tap: () => {
+            FilterPill({ label: this.criteria.place, removable: true, selected: true, tap: () => {
               this.criteria.place = ''
               this.restart()
             } })
@@ -589,12 +663,27 @@ struct Timeline {
   @Builder
   empty() {
     if (this.mode === 'search' && !this.query) {
-      Feedback({ message: '试试输入人物、地点或日期\n比如「去年夏天在海边」' })
+      Column({ space: 8 }) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(21).fontColor([C.accent])
+        }.width(40).height(40).borderRadius(12).backgroundColor(C.surface).margin({ bottom: 4 })
+        Text('试试输入人物、地点或日期').fontSize(16).fontColor(C.ink).fontWeight(FontWeight.Medium)
+        Text('比如「去年夏天在海边」').fontSize(14).fontColor(C.muted)
+      }.width('100%').padding({ top: 24, bottom: 16 })
     } else if (this.person || this.criteria.place || this.criteria.tagId || (this.mode === 'feed' && !!this.criteria.chainId)) {
       Feedback({ message: '没有符合条件的时刻', button: '清除筛选', action: () => this.resetFilters() })
     } else if (this.mode === 'feed' && !this.chains.length && !this.metadataError) {
-      Feedback({ message: '建第一条时光链，比如「宝宝成长」', button: '开一条新的链',
-        action: () => Nav.open('newChain') })
+      Column({space: 10}) {
+        Image($r('app.media.landscape')).width(168).height(70).borderRadius(16).accessibilityLevel('no')
+          .margin({bottom: 8})
+        Text('创建第一条时光链').fontSize(18).fontWeight(FontWeight.Medium).fontColor(C.ink)
+        Text('把旅行、成长或日常的点滴收在一起。').fontSize(14).lineHeight(21)
+          .fontColor(C.muted).textAlign(TextAlign.Center)
+        Button('新建时光链').fontSize(15).fontColor(C.actionFg).backgroundColor(C.action)
+          .height(44).padding({left: 24,right: 24}).margin({top: 10}).onClick(() => Nav.open('newChain'))
+        Button('接受邀请').height(44).fontSize(14).fontColor(C.accent).backgroundColor(Color.Transparent)
+          .onClick(() => Nav.open('invite'))
+      }.width('100%').padding({top: this.compact ? 12 : 44,bottom: 16})
     } else if (this.canWrite()) {
       Feedback({ message: '还没有记下任何一刻', button: '记下此刻', action: () => Nav.open('compose',this.writeTarget()) })
     } else {
@@ -605,71 +694,69 @@ struct Timeline {
   @Builder
   navButton(resource: Resource, label: string, action: () => void) {
     Button({ type: ButtonType.Circle }) {
-      Image(resource).width(22).height(22)
+      SymbolGlyph(resource).fontSize(21).fontColor([C.ink])
     }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(label).onClick(() => action())
   }
 
   @Builder
   composeAction() {
     Button({ type: ButtonType.Circle }) {
-      Image($r('app.media.nav_plus')).width(this.compact ? 20 : 25).height(this.compact ? 20 : 25)
-    }.backgroundColor(C.action).width(this.compact ? 44 : 56).height(this.compact ? 44 : 56)
+      Row() {
+        SymbolGlyph($r('sys.symbol.plus')).fontSize(this.writeInHeader ? 18 : 21).fontColor([C.actionFg])
+      }.width(this.writeInHeader ? 34 : 46).aspectRatio(1).backgroundColor(C.action).borderRadius(23).justifyContent(FlexAlign.Center)
+    }.backgroundColor(Color.Transparent).width(this.writeInHeader ? 44 : 46).aspectRatio(1)
       .accessibilityText('记下此刻').onClick(() => Nav.open('compose', this.writeTarget()))
   }
 
   @Builder
   navigation() {
     if (this.mode === 'feed') {
-      Row({ space: this.compact ? 2 : 8 }) {
-        Text('时刻流').fontSize(22).fontWeight(FontWeight.Bold).fontColor(C.ink)
-          .layoutWeight(1).maxLines(1).minFontSize(15).maxFontSize(22)
-        Text(this.criteria.published ? (this.compact ? '发布时间 ⇅' : '按发布时间 ⇅') :
-          (this.compact ? '发生时间 ⇅' : '按发生时间 ⇅')).fontColor(C.muted).fontSize(13).height(44)
-          .accessibilityText(this.criteria.published ? '按发布时间排序，点击切换' : '按发生时间排序，点击切换')
-          .onClick(() => {
-            this.criteria.published = !this.criteria.published
-            this.restart()
-          })
-        this.navButton($r('app.media.nav_message_circle'), '问问时刻', () => Nav.open('assistant', this.criteria.chainId))
-        Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.nav_search')).width(21).height(21)
-        }.width(44).height(44).backgroundColor(C.surface).accessibilityText('搜索时刻').onClick(() => Nav.open('search'))
+      Row({ space: 4 }) {
+        Text('时刻流').fontSize(24).fontWeight(FontWeight.Bold).fontColor(C.ink)
+          .layoutWeight(1).maxLines(1).minFontSize(18).maxFontSize(23)
+        this.navButton($r('sys.symbol.wand_and_stars'), '问问时刻', () => Nav.open('assistant', this.criteria.chainId))
+        this.navButton($r('sys.symbol.magnifyingglass'), '搜索时刻', () => Nav.open('search'))
         if (this.writeInHeader && this.canWrite()) {
           this.composeAction()
         }
-      }.width('100%').padding({ left: this.compact ? 10 : 16, right: this.compact ? 6 : 12,
-        top: this.compact ? 2 : 6, bottom: this.compact ? 2 : 6 })
+      }.width('100%').height(56)
+        .padding({ left: this.inset, right: this.writeInHeader && this.canWrite() ? this.inset : 6 })
     } else if (this.mode === 'search') {
       Header({ title: this.chain?.name ?? '搜索' })
       Row({ space: 8 }) {
-        TextInput({ text: this.draft, placeholder: this.routeId ? '搜索这条链的时刻' : '搜索全部时刻' })
-          .backgroundColor(C.surface).fontColor(C.ink).placeholderColor(C.muted).layoutWeight(1).height(44)
-          .id('moment-search-' + this.routeId).defaultFocus(true).enableKeyboardOnFocus(true)
-          .onAreaChange((_old: Area, area: Area) => {
-            if (this.focused || Number(area.width) <= 0) return
-            this.focused = true
-            try { this.getUIContext().getFocusController().requestFocus('moment-search-' + this.routeId) } catch {}
-          })
-          .maxLength(500).enterKeyType(EnterKeyType.Search).cancelButton({ style: CancelButtonStyle.INPUT })
-          .onChange((s: string) => {
-            this.draft = s
-            if (!s) this.search()
-          }).onSubmit(() => this.search())
-        Button('搜索').height(44).fontColor(C.actionFg).backgroundColor(C.action)
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([C.subtle])
+          TextInput({ text: this.draft, placeholder: this.routeId ? '搜索这条链的时刻' : '搜索全部时刻' })
+            .backgroundColor(Color.Transparent).fontColor(C.ink).placeholderColor(C.muted).layoutWeight(1).height(44)
+            .fontSize(15).padding({ left: 0, right: 4 })
+            .id('moment-search-' + this.routeId).defaultFocus(true).enableKeyboardOnFocus(true)
+            .onAreaChange((_old: Area, area: Area) => {
+              if (this.focused || Number(area.width) <= 0) return
+              this.focused = true
+              try { this.getUIContext().getFocusController().requestFocus('moment-search-' + this.routeId) } catch {}
+            })
+            .maxLength(500).enterKeyType(EnterKeyType.Search).cancelButton({ style: CancelButtonStyle.INPUT })
+            .onChange((s: string) => {
+              this.draft = s
+              if (!s) this.search()
+            }).onSubmit(() => this.search())
+        }.layoutWeight(1).height(46).padding({ left: 12, right: 4 }).backgroundColor(C.surface)
+          .borderRadius(13).border({ width: 1, color: C.line })
+        Button('搜索').height(44).width(48).padding(0).fontColor(C.accent).fontSize(15).backgroundColor(Color.Transparent)
           .enabled(!!this.draft.trim()).onClick(() => this.search())
-      }.width('100%').padding({ left: 12, right: 12, bottom: 8 })
+      }.width('100%').padding({ left: this.inset, right: this.inset, bottom: 8 })
     } else {
       Row({ space: 4 }) {
-        this.navButton($r('app.media.nav_chevron_left'), '返回', () => { Nav.back() })
+        this.navButton($r('sys.symbol.arrow_left'), '返回', () => { Nav.back() })
         Text(this.chain?.name ?? '时光链').fontWeight(FontWeight.Bold).fontSize(19).fontColor(C.ink)
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        this.navButton($r('app.media.nav_message_circle'), '问问时刻', () => Nav.open('assistant', this.routeId))
-        this.navButton($r('app.media.nav_search'), '搜索这条链', () => Nav.open('search', this.routeId))
-        this.navButton($r('app.media.nav_settings'), '链设置', () => Nav.open('settings', this.routeId))
+        this.navButton($r('sys.symbol.wand_and_stars'), '问问时刻', () => Nav.open('assistant', this.routeId))
+        this.navButton($r('sys.symbol.magnifyingglass'), '搜索这条链', () => Nav.open('search', this.routeId))
+        this.navButton($r('sys.symbol.gearshape'), '链设置', () => Nav.open('settings', this.routeId))
         if (this.writeInHeader && this.canWrite()) {
           this.composeAction()
         }
-      }.width('100%').height(this.compact ? 48 : 60).padding({ left: 6, right: 8 })
+      }.width('100%').height(this.compact ? 48 : 56).padding({ left: 6, right: 8 })
     }
   }
 
@@ -679,6 +766,7 @@ struct Timeline {
       LazyForEach(this.rows, (m: Moment) => {
         ListItem() {
           MomentCard({ post: m, chain: this.chain, filterable: true,
+            originName: this.chains.find((c: Chain) => c.id === m.chainId)?.name ?? '',
             personAction: (person: Named) => {
               this.person = this.person?.id === person.id ? undefined : person
               this.restart()
@@ -704,7 +792,7 @@ struct Timeline {
           } else if (!this.rowCount && this.view === 'timeline') {
             this.empty()
           } else if (this.cursor) {
-            Button('加载更多').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
+            Button('加载更多').fontSize(14).fontColor(C.accent).backgroundColor(Color.Transparent).height(44)
               .onClick(() => this.loadPage(true))
           }
         }.width('100%')
@@ -735,7 +823,7 @@ struct Timeline {
             } else {
               this.results()
             }
-          }.width('100%').height('100%').padding({ left: this.compact ? 8 : 12, right: this.compact ? 8 : 12 })
+          }.width('100%').height('100%').padding({ left: this.inset, right: this.inset })
             .sticky(StickyStyle.Header).contentEndOffset(this.writeInHeader || !this.canWrite() ? 20 : 92).onReachEnd(() => {
               if (this.view === 'timeline' && !this.error) this.loadPage(true)
             })
@@ -743,7 +831,7 @@ struct Timeline {
         if (this.canWrite() && !this.writeInHeader) {
           Row() {
             this.composeAction()
-          }.margin({ right: this.compact ? 10 : 18, bottom: this.compact ? 10 : 18 })
+          }.margin({ right: this.inset, bottom: this.inset })
         }
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor(C.bg)
@@ -751,7 +839,9 @@ struct Timeline {
         const width = Number(area.width)
         const height = Number(area.height)
         if (width <= 0 || height <= 0) return
+        this.inset = width < 330 ? 12 : 16
         this.compact = compactPane(width, height)
+        this.filterMenu = width < 480
         this.writeInHeader = headerCompose(this.mode, width, height)
       })
   }

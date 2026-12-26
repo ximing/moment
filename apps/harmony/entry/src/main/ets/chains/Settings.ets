@@ -3,7 +3,7 @@ import { uniformTypeDescriptor } from '@kit.ArkData'
 import { api, C, confirmAction, context, errorText, Header, Nav, toast, WEB } from '../core/Core'
 import { relativeTime } from '../core/Time'
 import { pickImage } from '../compose/Upload'
-import { ChainMark, MemberMark, swatch } from './Identity'
+import { ChainMark, MemberMark, colorLabel, swatch } from './Identity'
 import {
   Chain, ChainPayload, Trip, validDay, COLORS, ICONS, Invitation, InviteBody, Job, Jobs, Links, Member, MemberRole, NewName,
   settingsSection, jobsDelay, keepJobsOnFailure, renamedPerson,
@@ -21,8 +21,11 @@ struct Choice {
   tap: () => void = () => {}
 
   build() {
-    Button(this.label).height(44).fontSize(14).padding({ left: 14, right: 14 })
-      .fontColor(this.selected ? C.selectFg : C.ink).backgroundColor(this.selected ? C.select : C.surface)
+    Button({ type: ButtonType.Normal }) {
+      Text(this.label).fontSize(14).maxFontSize(14).minFontSize(12).maxLines(1)
+        .fontWeight(this.selected ? FontWeight.Medium : FontWeight.Regular).fontColor(this.selected ? C.accent : C.muted)
+    }.width('100%').height(40).borderRadius(10)
+      .backgroundColor(this.selected ? C.surface : Color.Transparent)
       .accessibilityText((this.selected ? '已选择，' : '') + this.label)
       .onClick(() => this.tap())
   }
@@ -36,6 +39,8 @@ export struct SettingsPage {
   @StorageProp('revision') @Watch('reload') revision: number = 0
   @State chain: Chain | undefined = undefined
   @StorageProp('foreground') @Watch('visibilityChanged') foreground: boolean = true
+  @State narrow: boolean = false
+  @State wide: boolean = false
   @State current: string = ''
   @State loading: boolean = true
   @State saving: boolean = false
@@ -499,7 +504,7 @@ export struct SettingsPage {
 
   @Builder
   private title(value: string) {
-    Text(value).fontSize(17).fontWeight(FontWeight.Medium).fontColor(C.ink).margin({ top: 8 })
+    Text(value).fontSize(17).lineHeight(23).fontWeight(FontWeight.Medium).fontColor(C.ink).margin({ top: 6 })
   }
 
   @Builder
@@ -509,202 +514,310 @@ export struct SettingsPage {
 
   @Builder
   private action(value: string, danger: boolean, run: () => void) {
-    Button(value).height(44).fontSize(14).constraintSize({ minWidth: 44 }).padding({ left: 8, right: 8 })
-      .fontColor(danger ? C.danger : C.tag).backgroundColor(Color.Transparent).onClick(run)
+    Button(value, { type: ButtonType.Normal }).height(44).borderRadius(10).fontSize(14)
+      .constraintSize({ minWidth: 44 }).padding({ left: 8, right: 8 })
+      .fontColor(danger ? C.danger : C.accent).backgroundColor(Color.Transparent).onClick(run)
   }
 
   @Builder
-  private profile() {
-    if (this.chain?.coverUrl) {
-      Image(this.chain?.coverUrl ?? '').objectFit(ImageFit.Cover)
-        .width('100%').aspectRatio(2.8).borderRadius(16)
-    }
-    Row({ space: 12 }) {
-      ChainMark({ chainId: this.routeId, color: this.color, icon: this.icon,
-        avatarUrl: (this.icon || this.color) ? '' : (this.chain?.avatarUrl ?? '') })
-      Column({ space: 4 }) {
-        Text(this.name || '时光链').fontColor(C.ink).fontSize(19).fontWeight(FontWeight.Medium)
-        Text(roleTitle(this.chain?.myRole ?? '') + ' · ' + this.chain?.memberCount + ' 人')
-          .fontSize(13).fontColor(C.muted).lineHeight(20)
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-    }.width('100%')
-    if (this.owner()) {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        this.action('更换头像', false, () => this.changePicture(true, false))
-        this.action('更换封面', false, () => this.changePicture(false, false))
-        if (this.chain?.avatarUrl) {
-          this.action('移除头像', true, () => this.changePicture(true, true))
-        }
-        if (this.chain?.coverUrl) {
-          this.action('移除封面', true, () => this.changePicture(false, true))
-        }
+  private appearance() {
+    Column() {
+      if (this.chain?.coverUrl) {
+        Image(this.chain?.coverUrl ?? '').objectFit(ImageFit.Cover).width('100%')
+          .aspectRatio(3.2).constraintSize({ maxHeight: 148 })
       }
-      this.hint('更换图片会立即保存。也可以用下面的色点或表情替代头像。')
-      TextInput({ text: this.name, placeholder: '链名（1–100 字）' }).height(48).maxLength(100)
-        .fontColor(C.ink).backgroundColor(C.surface).borderRadius(12)
-        .onChange((value: string) => { this.name = value })
-      TextArea({ text: this.description, placeholder: '描述（可选）' }).height(92).maxLength(2000)
-        .fontColor(C.ink).backgroundColor(C.surface).borderRadius(12)
-        .onChange((value: string) => { this.description = value })
-      Flex({ wrap: FlexWrap.Wrap }) {
+      Row({ space: 12 }) {
+        ChainMark({ chainId: this.routeId, color: this.color, icon: this.icon,
+          avatarUrl: (this.icon || this.color) ? '' : (this.chain?.avatarUrl ?? '') })
+        Column({ space: 3 }) {
+          Text(this.name || '时光链').fontColor(C.ink).fontSize(17).fontWeight(FontWeight.Medium)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(roleTitle(this.chain?.myRole ?? '') + '，共 ' + this.chain?.memberCount + ' 位成员')
+            .fontSize(13).fontColor(C.muted).lineHeight(19)
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      if (this.owner()) {
+        Column() {
+          Divider().color(C.line)
+          ForEach([true, false], (avatar: boolean) => {
+            Row({ space: 8 }) {
+              SymbolGlyph(avatar ? $r('sys.symbol.person') : $r('sys.symbol.picture')).fontSize(18).fontColor([C.subtle])
+              Text(avatar ? '头像' : '封面').layoutWeight(1).fontSize(15).fontColor(C.ink)
+              if (avatar ? !!this.chain?.avatarUrl : !!this.chain?.coverUrl) {
+                this.action('移除', true, () => this.changePicture(avatar, true))
+              }
+              this.action('更换', false, () => this.changePicture(avatar, false))
+            }.width('100%').constraintSize({ minHeight: 46 })
+            if (avatar) {
+              Divider().color(C.line)
+            }
+          }, (avatar: boolean) => String(avatar) + (this.chain?.avatarUrl ?? '') + (this.chain?.coverUrl ?? ''))
+        }.width('100%').padding({ left: 16, right: 8 })
+      }
+    }.width('100%').backgroundColor(C.surface).borderRadius(16).border({ color: C.line, width: 1 }).clip(true)
+    if (this.owner()) {
+      this.hint('更换头像和封面后会立即保存。')
+    }
+  }
+
+  @Builder
+  private marks() {
+    this.title('链标记')
+    Column({ space: 4 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
         ForEach(COLORS, (color: string) => {
           Stack() {
-            Circle().width(30).height(30).fill(swatch(color))
+            Circle().width(23).height(23).fill(swatch(color))
             if (this.color === color && !this.icon) {
-              Text('✓').fontColor(C.actionFg).fontSize(16).fontWeight(FontWeight.Bold)
+              Circle().width(32).height(32).fill(Color.Transparent).stroke(C.accent).strokeWidth(1.5)
             }
-          }.width(44).height(44).accessibilityText('选择颜色 ' + color)
-          .onClick(() => {
-            this.color = color
-            this.icon = ''
-          })
+          }.width(this.wide ? '12.5%' : '25%').height(44)
+            .accessibilityText('选择' + colorLabel(color) + (this.color === color && !this.icon ? '，已选择' : ''))
+            .onClick(() => {
+              this.color = color
+              this.icon = ''
+            })
         })
-      }
-      Flex({ wrap: FlexWrap.Wrap }) {
+      }.width('100%')
+      Divider().color(C.line)
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
         ForEach(ICONS, (icon: string) => {
-          Text(icon).fontSize(23).width(44).height(44).textAlign(TextAlign.Center)
-            .borderRadius(22).backgroundColor(this.icon === icon ? C.select : Color.Transparent)
+          Stack() {
+            Text(icon).fontSize(20).width(36).height(36).textAlign(TextAlign.Center)
+              .borderRadius(10).backgroundColor(this.icon === icon ? C.wash : Color.Transparent)
+              .border({ color: this.icon === icon ? C.accent : Color.Transparent, width: 1 })
+          }.width(this.wide ? '10%' : '20%').height(44)
+            .accessibilityText(icon + (this.icon === icon ? '，已选择' : ''))
             .onClick(() => {
               this.icon = icon
               this.color = ''
             })
         })
-      }
-      if (this.chain?.template === 'baby') {
-        this.title('宝宝资料')
-        TextInput({text: this.babyName, placeholder: '宝宝昵称'}).height(46).maxLength(50)
-          .backgroundColor(C.surface).fontColor(C.ink).onChange((v: string) => { this.babyName = v; this.datesChanged = true })
-        TextInput({text: this.birthday, placeholder: '生日 YYYY-MM-DD'}).height(46).maxLength(10)
-          .backgroundColor(C.surface).fontColor(C.ink).onChange((v: string) => { this.birthday = v; this.datesChanged = true })
-        this.hint('设置生日后，时间线会显示记录当天的年龄。')
-      } else if (this.chain?.template === 'travel') {
-        this.title('行程')
-        ForEach(this.trips,(trip: Trip,i: number) => {
+      }.width('100%')
+    }.width('100%').padding(10).backgroundColor(C.surface).borderRadius(16).border({ color: C.line, width: 1 })
+    this.hint('选择颜色或表情并保存，可替换头像。')
+  }
+
+  @Builder
+  private travel() {
+    this.title('行程')
+    if (this.trips.length) {
+      Column() {
+        ForEach(this.trips, (trip: Trip, i: number) => {
+          if (i > 0) {
+            Divider().color(C.line)
+          }
           Row() {
-            Column({space: 4}) {
-              Text(trip.name).fontColor(C.ink).fontSize(15)
-              Text(trip.start + ' 至 ' + trip.end).fontColor(C.muted).fontSize(12)
+            Column({ space: 3 }) {
+              Text(trip.name).fontColor(C.ink).fontSize(15).fontWeight(FontWeight.Medium)
+              Text(trip.start + ' 至 ' + trip.end).fontColor(C.muted).fontSize(12).lineHeight(18)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            this.action('编辑',false,() => this.editTrip(i))
-            this.action('移除',true,() => {
-              this.trips.splice(i,1)
+            this.action('编辑', false, () => this.editTrip(i))
+            this.action('移除', true, () => {
+              this.trips.splice(i, 1)
               this.datesChanged = true
               if (this.tripIndex === i) this.editTrip(-1)
               else if (this.tripIndex > i) this.tripIndex--
             })
-          }.width('100%')
-        },(trip: Trip,i: number) => String(i) + JSON.stringify(trip))
-        TextInput({text: this.tripName,placeholder: '行程名称'}).maxLength(100).height(46)
-          .backgroundColor(C.surface).fontColor(C.ink).onChange((s: string) => { this.tripName = s })
-        TextInput({text: this.startDate,placeholder: '开始日 YYYY-MM-DD'}).maxLength(10).height(46)
-          .backgroundColor(C.surface).fontColor(C.ink).onChange((s: string) => { this.startDate = s })
-        TextInput({text: this.endDate,placeholder: '结束日 YYYY-MM-DD'}).maxLength(10).height(46)
-          .backgroundColor(C.surface).fontColor(C.ink).onChange((s: string) => { this.endDate = s })
-        Row() {
-          Button(this.tripIndex < 0 ? '添加行程' : '更新行程').height(44).fontColor(C.tag).backgroundColor(C.secondaryBg)
-            .onClick(() => this.putTrip())
-          this.action('取消',false,() => this.editTrip(-1))
-        }
-        this.hint('点「保存资料」后，时间线会按行程日期分组。')
+          }.width('100%').padding({ top: 8, bottom: 8 })
+        }, (trip: Trip, i: number) => String(i) + JSON.stringify(trip))
+      }.width('100%').padding({ left: 16, right: 8 }).backgroundColor(C.surface).borderRadius(16)
+        .border({ color: C.line, width: 1 })
+    }
+    TextInput({ text: this.tripName, placeholder: '行程名称' }).maxLength(100)
+      .height(44).fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12)
+      .border({ color: C.line, width: 1 }).onChange((s: string) => { this.tripName = s })
+    Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column, justifyContent: FlexAlign.SpaceBetween }) {
+      TextInput({ text: this.startDate, placeholder: '开始日 YYYY-MM-DD' }).maxLength(10)
+        .height(44).fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12)
+        .width(this.wide ? '49%' : '100%').border({ color: C.line, width: 1 })
+        .onChange((s: string) => { this.startDate = s })
+      TextInput({ text: this.endDate, placeholder: '结束日 YYYY-MM-DD' }).maxLength(10)
+        .height(44).fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12)
+        .width(this.wide ? '49%' : '100%').border({ color: C.line, width: 1 })
+        .onChange((s: string) => { this.endDate = s })
+    }.width('100%').height(this.wide ? 44 : 100)
+    Row({ space: 8 }) {
+      Button(this.tripIndex < 0 ? '添加行程' : '更新行程', { type: ButtonType.Normal }).height(44).borderRadius(12)
+        .fontSize(15).fontColor(C.accent).backgroundColor(C.wash).onClick(() => this.putTrip())
+      this.action('取消', false, () => this.editTrip(-1))
+    }
+    this.hint('保存资料后，时间线会按行程日期分组。')
+  }
+
+  @Builder
+  private profile() {
+    this.appearance()
+    if (this.owner()) {
+      this.title('基本资料')
+      TextInput({ text: this.name, placeholder: '链名（1–100 字）' }).height(44).maxLength(100)
+        .fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12)
+        .border({ color: C.line, width: 1 }).onChange((value: string) => { this.name = value })
+      TextArea({ text: this.description, placeholder: '描述（可选）' }).height(80).maxLength(2000)
+        .fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12).padding(12)
+        .border({ color: C.line, width: 1 }).onChange((value: string) => { this.description = value })
+      this.marks()
+      if (this.chain?.template === 'baby') {
+        this.title('宝宝资料')
+        TextInput({ text: this.babyName, placeholder: '宝宝昵称' }).height(44).maxLength(50)
+          .fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12).border({ color: C.line, width: 1 })
+          .onChange((v: string) => { this.babyName = v; this.datesChanged = true })
+        TextInput({ text: this.birthday, placeholder: '生日 YYYY-MM-DD' }).height(44).maxLength(10)
+          .fontSize(15).fontColor(C.ink).backgroundColor(C.surface).borderRadius(12).border({ color: C.line, width: 1 })
+          .onChange((v: string) => { this.birthday = v; this.datesChanged = true })
+        this.hint('设置生日后，时间线会显示记录当天的年龄。')
+      } else if (this.chain?.template === 'travel') {
+        this.travel()
       }
-      Button('保存资料').height(48).width('100%').fontColor(C.actionFg).backgroundColor(C.action)
+      Button('保存资料', { type: ButtonType.Normal }).height(44).width('100%').borderRadius(12)
+        .fontSize(15).fontColor(C.actionFg).backgroundColor(C.action)
         .enabled(this.name.trim().length > 0).onClick(() => this.save())
     } else {
       if (this.description) {
-        Text(this.description).fontColor(C.ink).fontSize(16).lineHeight(24)
+        Text(this.description).fontColor(C.ink).fontSize(16).lineHeight(25)
       }
       this.hint('只有主理人可以修改资料。')
     }
     Divider().color(C.line).margin({ top: 12 })
-    if (this.owner()) {
-      this.action('删除这条链', true, () => this.removeOrLeave())
-    } else {
-      this.action('退出这条链', true, () => this.removeOrLeave())
-    }
+    Button(this.owner() ? '删除这条链' : '退出这条链', { type: ButtonType.Normal })
+      .height(44).borderRadius(12).width('100%').fontSize(15).fontColor(C.danger).backgroundColor(C.surface)
+      .border({ color: C.line, width: 1 }).onClick(() => this.removeOrLeave())
+  }
+
+  private async manageMember(member: Member): Promise<void> {
+    if (this.saving || !this.owner()) return
+    const epoch = api.epoch
+    try {
+      const result = await this.getUIContext().getPromptAction().showActionMenu({
+        title: member.nickname, buttons: [
+          { text: member.role === 'editor' ? '改为只读' : '改为编辑', color: C.ink },
+          { text: '转让时光链', color: C.ink },
+          { text: '移出成员', color: C.danger }
+        ]
+      })
+      if (!this.active || epoch !== api.epoch || this.saving || !this.owner() ||
+        !this.members.some((m: Member) => m.userId === member.userId && m.role === member.role)) return
+      if (result.index === 0) await this.changeMember(member, 'role')
+      if (result.index === 1) await this.changeMember(member, 'transfer')
+      if (result.index === 2) await this.changeMember(member, 'remove')
+    } catch { /* ArkUI rejects when the menu is dismissed. */ }
   }
 
   @Builder
   private memberList() {
-    Text('成员（' + this.members.length + '）').fontSize(17).fontWeight(FontWeight.Medium).fontColor(C.ink).margin({ top: 8 })
-    ForEach(this.members, (member: Member) => {
+    Text('成员（' + this.members.length + '）').fontSize(17).fontWeight(FontWeight.Medium).fontColor(C.ink)
+    if (this.members.length) {
       Column() {
-        Row({ space: 10 }) {
-          MemberMark({ member: member })
-          Text(member.nickname + (member.userId === api.userId ? '（我）' : '')).fontSize(16)
-            .fontColor(C.ink).layoutWeight(1)
-          this.hint(roleTitle(member.role))
-        }.width('100%')
-        if (this.owner() && member.role !== 'owner' && member.userId !== api.userId) {
-          Flex({ justifyContent: FlexAlign.End, wrap: FlexWrap.Wrap }) {
-            this.action(member.role === 'editor' ? '改为只读' : '改为编辑', false, () => this.changeMember(member, 'role'))
-            this.action('转让', false, () => this.changeMember(member, 'transfer'))
-            this.action('移出', true, () => this.changeMember(member, 'remove'))
+        ForEach(this.members, (member: Member, index: number) => {
+          if (index > 0) {
+            Divider().color(C.line)
           }
-        }
-      }.width('100%').padding(12).backgroundColor(C.surface).borderRadius(14)
-    }, (member: Member) => JSON.stringify(member))
+          Row({ space: 10 }) {
+            MemberMark({ member: member, diameter: 34 })
+            Text(member.nickname + (member.userId === api.userId ? '（我）' : '')).fontSize(15)
+              .fontWeight(FontWeight.Medium).fontColor(C.ink).layoutWeight(1).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(roleTitle(member.role)).fontSize(13).fontColor(C.muted)
+            if (this.owner() && member.role !== 'owner' && member.userId !== api.userId) {
+              Button({ type: ButtonType.Normal }) {
+                SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(20).fontColor([C.muted])
+              }.width(40).height(44).borderRadius(12).backgroundColor(Color.Transparent)
+                .accessibilityText('管理成员' + member.nickname).onClick(() => this.manageMember(member))
+            }
+          }.width('100%').constraintSize({ minHeight: 56 })
+        }, (member: Member, index: number) => index + ':' + JSON.stringify(member))
+      }.width('100%').backgroundColor(C.surface).borderRadius(16)
+        .padding({ left: 14, right: 14 }).border({ color: C.line, width: 1 })
+    }
     if (this.owner() || this.chain?.myRole === 'editor') {
       this.title('邀请家人')
-      this.hint('填对方注册邮箱，对方会在通知里看到邀请。也可以只生成链接。')
-      Row({ space: 8 }) {
+      Row({ space: 4 }) {
         Choice({ label: '编辑', selected: this.inviteRole === 'editor', tap: () => { this.inviteRole = 'editor' } })
+          .layoutWeight(1)
         Choice({ label: '只读', selected: this.inviteRole === 'viewer', tap: () => { this.inviteRole = 'viewer' } })
-      }
-      TextInput({ text: this.email, placeholder: '注册邮箱（可选）' }).type(InputType.Email).maxLength(255)
-        .fontColor(C.ink).backgroundColor(C.surface).height(48).borderRadius(12)
-        .onChange((value: string) => { this.email = value })
-      Button(this.email.trim().length ? '发出邀请' : '生成邀请链接').height(48).width('100%')
-        .fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.invite())
+          .layoutWeight(1)
+      }.padding(3).width('100%').backgroundColor(C.quiet).borderRadius(12)
+      TextInput({ text: this.email, placeholder: '注册邮箱（选填）' }).type(InputType.Email).maxLength(255)
+        .fontSize(15).fontColor(C.ink).backgroundColor(C.surface).height(44).borderRadius(12)
+        .border({ color: C.line, width: 1 }).onChange((value: string) => { this.email = value })
+      this.hint('填写对方的注册邮箱可发送站内邀请。留空则生成邀请链接。')
+      Button(this.email.trim().length ? '发出邀请' : '生成邀请链接', { type: ButtonType.Normal })
+        .height(44).width('100%').borderRadius(12).fontSize(15).fontColor(C.actionFg)
+        .backgroundColor(C.action).onClick(() => this.invite())
       if (!this.owner() && this.generated) {
         this.action('再次分享刚生成的邀请', false, () => this.send(this.generated, true))
       }
     }
     if (this.owner() && this.invitations.length) {
       this.title('邀请记录')
-      ForEach(this.invitations, (invite: Invitation) => {
-        Column({ space: 4 }) {
-          Text((invite.email || '链接邀请') + ' · ' + roleTitle(invite.role)).fontSize(16).fontColor(C.ink)
-          this.hint(relativeTime(invite.createdAt) + ' · ' +
-            (invite.acceptedAt ? '已接受' : expired(invite.expiresAt) ? '已过期' : '待接受'))
-          if (!invite.acceptedAt) {
-            Row() {
-              if (!expired(invite.expiresAt)) {
-                this.action('发送', false, () => this.send(invite.token, true))
-              }
-              this.action('吊销', true, () => this.revoke(invite.id, true))
-            }.width('100%').justifyContent(FlexAlign.End)
+      Column() {
+        ForEach(this.invitations, (invite: Invitation, index: number) => {
+          if (index > 0) {
+            Divider().color(C.line)
           }
-        }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(C.surface).borderRadius(14)
-      }, (invite: Invitation) => invite.id + (invite.acceptedAt ?? ''))
+          Column({ space: 4 }) {
+            Text(invite.email || '链接邀请').fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink).lineHeight(21)
+            Text(roleTitle(invite.role) + '，' + relativeTime(invite.createdAt) + '发出')
+              .fontSize(13).fontColor(C.muted).lineHeight(19)
+            Row() {
+              Text(invite.acceptedAt ? '已接受' : expired(invite.expiresAt) ? '已过期' : '待接受')
+                .fontSize(13).fontColor(invite.acceptedAt || expired(invite.expiresAt) ? C.muted : C.accent)
+                .layoutWeight(1)
+              if (!invite.acceptedAt) {
+                if (!expired(invite.expiresAt)) {
+                  this.action('发送', false, () => this.send(invite.token, true))
+                }
+                this.action('吊销', true, () => this.revoke(invite.id, true))
+              }
+            }.width('100%')
+          }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 12, bottom: invite.acceptedAt ? 12 : 4 })
+        }, (invite: Invitation, index: number) => index + ':' + invite.id + (invite.acceptedAt ?? ''))
+      }.width('100%').padding({ left: 16, right: 12 }).backgroundColor(C.surface).borderRadius(16)
+        .border({ color: C.line, width: 1 })
     }
   }
 
   @Builder
   private sharing() {
-    this.title('给长辈看这条链')
-    this.hint('收到分享链接的人可以直接在浏览器里查看，不需要成为成员。')
-    Flex({ wrap: FlexWrap.Wrap }) {
+    Column({ space: 6 }) {
+      Text('只读分享').fontSize(17).fontWeight(FontWeight.Medium).fontColor(C.ink)
+      this.hint('收到链接的人无需登录，就能在浏览器里查看这条链。')
+    }.alignItems(HorizontalAlign.Start)
+    Row({ space: 4 }) {
       ForEach([0, 7, 30], (days: number) => {
-        Row() {
-          Choice({ label: days === 0 ? '永不过期' : days + ' 天', selected: this.days === days, tap: () => { this.days = days } })
-        }.margin({ right: 6, bottom: 4 })
+        Choice({ label: days === 0 ? '永不过期' : days + ' 天', selected: this.days === days, tap: () => { this.days = days } })
+          .layoutWeight(1)
       })
+    }.padding(3).width('100%').backgroundColor(C.quiet).borderRadius(12)
+    Button('创建分享链接', { type: ButtonType.Normal }).width('100%').height(44).fontSize(15).borderRadius(12)
+      .fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.createLink())
+    if (this.links.length) {
+      this.title('分享记录')
+      Column() {
+        ForEach(this.links, (link: PublicLink, index: number) => {
+          if (index > 0) {
+            Divider().color(C.line)
+          }
+          Column({ space: 4 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.link')).fontSize(18).fontColor([C.subtle])
+              Text(WEB + '/share/' + link.token.slice(0, 8) + '…').fontSize(14).fontColor(C.ink)
+                .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.width('100%')
+            Text(linkStatus(link, this.linkTime)).fontSize(13).lineHeight(20)
+              .fontColor(!link.revokedAt && expired(link.expiresAt) ? C.danger : C.muted)
+            Row() {
+              Text(relativeTime(link.createdAt)).fontSize(12).fontColor(C.muted).layoutWeight(1)
+              if (canManageLink(this.chain?.myRole ?? '', link)) {
+                this.action('发送', false, () => this.send(link.token, false))
+                this.action('吊销', true, () => this.revoke(link.id, false))
+              }
+            }.width('100%')
+          }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 12, bottom: link.revokedAt ? 12 : 4 })
+        }, (link: PublicLink, index: number) => index + ':' + link.id + (link.revokedAt ?? ''))
+      }.width('100%').padding({ left: 16, right: 12 }).backgroundColor(C.surface).borderRadius(16)
+        .border({ color: C.line, width: 1 })
     }
-    Button('创建分享链接').width('100%').height(48).fontColor(C.actionFg).backgroundColor(C.action)
-      .onClick(() => this.createLink())
-    ForEach(this.links, (link: PublicLink) => {
-      Column({ space: 4 }) {
-        Text(WEB + '/share/' + link.token.slice(0, 8) + '…').fontSize(15).fontColor(C.ink)
-        Text(relativeTime(link.createdAt) + ' · ' + linkStatus(link, this.linkTime))
-          .fontSize(13).fontColor(C.muted).lineHeight(20)
-        if (canManageLink(this.chain?.myRole ?? '', link)) {
-          Row() {
-            this.action('发送', false, () => this.send(link.token, false))
-            this.action('吊销', true, () => this.revoke(link.id, false))
-          }.width('100%').justifyContent(FlexAlign.End)
-        }
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(C.surface).borderRadius(14)
-    }, (link: PublicLink) => link.id + (link.revokedAt ?? ''))
   }
 
   @Builder
@@ -716,12 +829,14 @@ export struct SettingsPage {
     this.hint(person ? '记下时刻时可以从这份名单里勾选和谁在一起。' : '给这条链的时刻加上标签，方便以后翻找。')
     Row({ space: 8 }) {
       TextInput({ text: person ? this.personName : this.tagName, placeholder: person ? '新人物' : '新标签' })
-        .layoutWeight(1).height(48).borderRadius(12).maxLength(50).fontColor(C.ink).backgroundColor(C.surface)
+        .layoutWeight(1).height(44).borderRadius(12).maxLength(50).fontSize(15).fontColor(C.ink)
+        .backgroundColor(C.surface).border({ color: C.line, width: 1 })
         .onChange((value: string) => {
           if (person) this.personName = value
           else this.tagName = value
         })
-      Button('添加').height(44).fontColor(C.actionFg).backgroundColor(C.action)
+      Button('添加', { type: ButtonType.Normal }).height(44).fontSize(15).borderRadius(12)
+        .padding({ left: 16, right: 16 }).fontColor(C.actionFg).backgroundColor(C.action)
         .enabled((person ? this.personName : this.tagName).trim().length > 0)
         .onClick(() => this.saveName(person, false))
     }.width('100%')
@@ -730,66 +845,86 @@ export struct SettingsPage {
     } else if (!person && this.tags.length === 0) {
       this.hint('还没有标签。')
     } else if (person) {
-      ForEach(this.persons, (item: Person) => {
-        Row() {
-          if (this.editingId === item.id) {
-            TextInput({ text: this.rename }).layoutWeight(1).height(44).fontColor(C.ink).backgroundColor(C.fieldBg)
-              .maxLength(50).defaultFocus(true).enableKeyboardOnFocus(true).enterKeyType(EnterKeyType.Done)
-              .id('rename-person-' + item.id)
-              .onAreaChange((old: Area, area: Area) => {
-                if (Number(old.width) > 0 || Number(area.width) <= 0 || this.editingId !== item.id) return
-                try { this.getUIContext().getFocusController().requestFocus('rename-person-' + item.id) } catch {}
-              })
-              .onChange((value: string) => { this.rename = value }).onSubmit(() => this.saveName(true, true))
-            Button('保存').height(44).fontSize(14).padding({ left: 8, right: 8 }).focusOnTouch(true)
-              .fontColor(C.tag).backgroundColor(Color.Transparent).onClick(() => this.saveName(true, true))
-            Button('取消').height(44).fontSize(14).padding({ left: 8, right: 8 }).focusOnTouch(true)
-              .fontColor(C.tag).backgroundColor(Color.Transparent).onClick(() => { this.editingId = '' })
-          } else {
-            Text(item.name).fontSize(16).fontColor(C.ink).layoutWeight(1)
-              .onClick(() => this.editPerson(item))
-            this.action('改名', false, () => this.editPerson(item))
-            this.action('去掉', true, () => this.deleteName(item.id, item.name, true))
+      Column() {
+        ForEach(this.persons, (item: Person, index: number) => {
+          if (index > 0) {
+            Divider().color(C.line)
           }
-        }.width('100%').padding(10).backgroundColor(C.surface).borderRadius(12)
-          // Save when focus leaves the row, allowing Cancel to take focus within the group first.
-          .focusScopeId('person-row-' + item.id, true)
-          .onBlur(() => {
-            if (this.editingId === item.id && this.current === 'people' && this.foreground && this.visible) {
-              this.saveName(true, true)
+          Row() {
+            if (this.editingId === item.id) {
+              TextInput({ text: this.rename }).layoutWeight(1).height(44).fontSize(15).fontColor(C.ink).backgroundColor(C.quiet).borderRadius(10)
+                .maxLength(50).defaultFocus(true).enableKeyboardOnFocus(true).enterKeyType(EnterKeyType.Done)
+                .id('rename-person-' + item.id)
+                .onAreaChange((old: Area, area: Area) => {
+                  if (Number(old.width) > 0 || Number(area.width) <= 0 || this.editingId !== item.id) return
+                  try { this.getUIContext().getFocusController().requestFocus('rename-person-' + item.id) } catch {}
+                })
+                .onChange((value: string) => { this.rename = value }).onSubmit(() => this.saveName(true, true))
+              Button('保存', { type: ButtonType.Normal }).height(44).borderRadius(10).fontSize(14).padding({ left: 8, right: 8 }).focusOnTouch(true)
+                .fontColor(C.accent).backgroundColor(Color.Transparent).onClick(() => this.saveName(true, true))
+              Button('取消', { type: ButtonType.Normal }).height(44).borderRadius(10).fontSize(14).padding({ left: 8, right: 8 }).focusOnTouch(true)
+                .fontColor(C.accent).backgroundColor(Color.Transparent).onClick(() => { this.editingId = '' })
+            } else {
+              Text(item.name).fontSize(15).lineHeight(22).fontColor(C.ink).layoutWeight(1).constraintSize({ minHeight: 44 })
+                .onClick(() => this.editPerson(item))
+              this.action('改名', false, () => this.editPerson(item))
+              this.action('去掉', true, () => this.deleteName(item.id, item.name, true))
             }
-          })
-      }, (item: Person) => item.id + item.name)
+          }.width('100%').constraintSize({ minHeight: 52 })
+            // Save when focus leaves the row, allowing Cancel to take focus within the group first.
+            .focusScopeId('person-row-' + item.id, true)
+            .onBlur(() => {
+              if (this.editingId === item.id && this.current === 'people' && this.foreground && this.visible) {
+                this.saveName(true, true)
+              }
+            })
+        }, (item: Person, index: number) => index + ':' + item.id + item.name)
+      }.width('100%').padding({ left: 16, right: 8 }).backgroundColor(C.surface).borderRadius(16)
+        .border({ color: C.line, width: 1 })
     } else {
-      ForEach(this.tags, (tag: Tag) => {
-        Row() {
-          Text('#' + tag.name + '（' + tag.momentCount + ' 条）').fontSize(16).fontColor(C.tag).layoutWeight(1)
-          this.action('删除', true, () => this.deleteName(tag.id, tag.name, false))
-        }.width('100%').padding(10).backgroundColor(C.surface).borderRadius(12)
-      }, (item: Tag) => item.id + ':' + item.momentCount)
+      Column() {
+        ForEach(this.tags, (tag: Tag, index: number) => {
+          if (index > 0) {
+            Divider().color(C.line)
+          }
+          Row({ space: 8 }) {
+            Text('#' + tag.name).fontSize(15).fontColor(C.ink).lineHeight(22).layoutWeight(1)
+            Text(tag.momentCount + ' 条').fontSize(13).fontColor(C.muted)
+            this.action('删除', true, () => this.deleteName(tag.id, tag.name, false))
+          }.width('100%').constraintSize({ minHeight: 52 })
+        }, (item: Tag, index: number) => index + ':' + item.id + ':' + item.momentCount)
+      }.width('100%').padding({ left: 16, right: 8 }).backgroundColor(C.surface).borderRadius(16)
+        .border({ color: C.line, width: 1 })
     }
   }
 
   @Builder
   private processing() {
-    this.hint('压缩图和检索索引的后台任务，每 10 秒更新一次。')
+    this.hint('照片压缩和检索索引的处理进度每 10 秒更新一次。')
     if (!this.jobs.length) {
-      this.hint('没有处理中的任务。发布新照片后，压缩和索引会排在这里。')
+      this.hint('暂时没有处理中的任务。')
+    } else {
+      Column() {
+        ForEach(this.jobs, (job: Job, index: number) => {
+          if (index > 0) {
+            Divider().color(C.line)
+          }
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Text(job.type === 'moment.compress' ? '照片压缩' : '检索索引').fontSize(15).fontColor(C.ink)
+                .fontWeight(FontWeight.Medium).layoutWeight(1)
+              Text(job.status === 'pending' ? '处理中' : job.status === 'failed' ? '失败' : '完成')
+                .fontSize(13).fontColor(job.status === 'failed' ? C.danger : C.accent)
+            }.width('100%')
+            this.hint(job.momentId.slice(0, 8) + ' · ' + job.attempts + ' 次 · ' + new Date(job.createdAt).toLocaleString())
+            if (job.lastError) {
+              Text(job.lastError).fontColor(C.danger).fontSize(13).lineHeight(20)
+            }
+          }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 12, bottom: 12 })
+        }, (job: Job, index: number) => index + ':' + JSON.stringify(job))
+      }.width('100%').padding({ left: 16, right: 16 }).backgroundColor(C.surface).borderRadius(16)
+        .border({ color: C.line, width: 1 })
     }
-    ForEach(this.jobs, (job: Job) => {
-      Column({ space: 6 }) {
-        Row() {
-          Text(job.type === 'moment.compress' ? '压缩图' : '索引').fontSize(16).fontColor(C.ink)
-            .fontWeight(FontWeight.Medium).layoutWeight(1)
-          Text(job.status === 'pending' ? '处理中' : job.status === 'failed' ? '失败' : '完成')
-            .fontSize(14).fontColor(job.status === 'failed' ? C.danger : C.tag)
-        }
-        this.hint(job.momentId.slice(0, 8) + ' · ' + job.attempts + ' 次 · ' + new Date(job.createdAt).toLocaleString())
-        if (job.lastError) {
-          Text(job.lastError).fontColor(C.danger).fontSize(13)
-        }
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(C.surface).borderRadius(14)
-    }, (job: Job) => JSON.stringify(job))
   }
 
   build() {
@@ -799,19 +934,29 @@ export struct SettingsPage {
         Scroll() {
           Row({ space: 8 }) {
             ForEach(sections(this.chain?.myRole ?? ''), (key: string) => {
-              Choice({ label: sectionTitle(key), selected: this.current === key, tap: () => this.select(key) })
+              Column() {
+                Text(sectionTitle(key)).fontSize(15).fontColor(this.current === key ? C.accent : C.muted)
+                  .fontWeight(this.current === key ? FontWeight.Medium : FontWeight.Regular).height(41)
+                Row().width(21).height(3).borderRadius(2)
+                  .backgroundColor(this.current === key ? C.accent : Color.Transparent)
+              }.constraintSize({ minWidth: 44 }).padding({ left: 4, right: 4 })
+                .accessibilityText(sectionTitle(key) + (this.current === key ? '，已选中' : ''))
+                .onClick(() => this.select(key))
             }, (key: string) => key)
-          }.padding({ left: 16, right: 16 })
+          }.padding({ left: this.narrow ? 6 : 10, right: this.narrow ? 6 : 10 })
         }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+        Divider().color(C.line)
       }
       Scroll(this.scroller) {
         Column({ space: 12 }) {
           if (this.failure) {
-            Text(this.failure).fontColor(C.danger).fontSize(15)
-            Button('重试').height(44).fontColor(C.ink).backgroundColor(C.secondaryBg).onClick(() => this.reload())
+            Row({ space: 8 }) {
+              Text(this.failure).fontColor(C.danger).fontSize(14).lineHeight(21).layoutWeight(1)
+              this.action('重试', false, () => this.reload())
+            }.width('100%')
           }
           if (this.loading) {
-            LoadingProgress().color(C.action).width(32).height(32).alignSelf(ItemAlign.Center)
+            LoadingProgress().color(C.action).width(28).height(28).alignSelf(ItemAlign.Center)
           } else if (this.chain && (!this.failure || (this.current === 'jobs' && this.jobs.length > 0))) {
             if (this.current === 'profile') {
               this.profile()
@@ -827,18 +972,24 @@ export struct SettingsPage {
               this.processing()
             }
           }
-        }.width('100%').constraintSize({ maxWidth: 680 }).padding(16).alignItems(HorizontalAlign.Start).enabled(!this.saving)
+        }.width('100%').constraintSize({ maxWidth: 680 }).padding(this.narrow ? 12 : 16)
+          .alignItems(HorizontalAlign.Start).enabled(!this.saving)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
       if (this.saving) {
         Row({ space: 8 }) {
-          LoadingProgress().color(C.action).width(24).height(24)
+          LoadingProgress().color(C.action).width(20).height(20)
           this.hint('正在处理，请稍候…')
         }.height(44)
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
-    .onVisibleAreaChange([0], (visible: boolean) => {
-      this.visible = visible
-      this.visibilityChanged()
-    })
+      .onAreaChange((_old: Area, area: Area) => {
+        if (Number(area.width) <= 0) return
+        this.narrow = Number(area.width) < 330
+        this.wide = Number(area.width) >= 480
+      })
+      .onVisibleAreaChange([0], (visible: boolean) => {
+        this.visible = visible
+        this.visibilityChanged()
+      })
   }
 }

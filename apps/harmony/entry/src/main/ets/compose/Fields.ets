@@ -13,23 +13,28 @@ export struct FormChip {
   @Prop selected: boolean = false
   @Prop symbol: string = ''
   @Prop withLabel: boolean = false
+  @Prop removable: boolean = false
   tap: () => void = () => {}
 
   build() {
-    Row({ space: 5 }) {
+    Row({ space: 6 }) {
       if (this.symbol) {
-        Image($rawfile('icons/' + this.symbol)).width(this.withLabel ? 18 : 26).height(this.withLabel ? 18 : 26)
+        Image($rawfile('icons/' + this.symbol)).width(this.withLabel ? 19 : 24).height(this.withLabel ? 19 : 24)
       }
       if (!this.symbol || this.withLabel) {
         Text(this.label).fontSize(14).fontWeight(this.selected ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.selected ? C.bg : C.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(this.selected ? C.accent : C.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+      }
+      if (this.removable) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([C.accent])
       }
     }
-    .padding({ left: this.symbol ? 9 : 14, right: this.symbol ? 9 : 14 })
+    .padding({ left: this.symbol ? 10 : 12, right: this.symbol ? 10 : 12 })
     .constraintSize({ minHeight: 44, maxWidth: '100%' })
-    .borderRadius(this.symbol ? 22 : 14)
-    .backgroundColor(this.selected ? (this.symbol && !this.withLabel ? C.select : C.ink) : C.secondaryBg)
-    .accessibilityText((this.selected ? '已选中，' : '') + this.label)
+    .border({ width: 1, color: this.selected ? C.action : Color.Transparent, radius: 10 })
+    .backgroundColor(this.selected ? C.wash : C.quiet)
+    .accessibilityText((this.removable ? '移除' : this.selected ? '已选中，' : '') + this.label)
     .onClick(this.tap)
   }
 }
@@ -97,7 +102,7 @@ export struct TemplateForm {
 
   @Builder
   geo(field: Field) {
-    Row({ space: 8 }) {
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       FormChip({ label: this.locating ? '正在定位…' : this.data[field.key] ? '重新定位' : '获取定位',
         tap: () => { this.pick(field.key) } })
       if (this.data[field.key]) {
@@ -107,7 +112,7 @@ export struct TemplateForm {
     if (this.data[field.key]) {
       Text(this.coordinateLabel(field.key)).fontSize(13).fontColor(C.muted)
       TextInput({ text: (this.data[field.key] as Geo)?.place_name ?? '', placeholder: '地点名（可选）' })
-        .backgroundColor(C.fieldBg).fontColor(C.ink).placeholderColor(C.muted).height(48)
+        .fontSize(15).fontColor(C.ink).placeholderColor(C.muted).backgroundColor(C.quiet).borderRadius(10).height(44)
         .onChange((text: string) => {
           const current = this.data[field.key] as Geo
           const point: Geo = { lat: current.lat, lng: current.lng, place_name: text || undefined }
@@ -120,13 +125,14 @@ export struct TemplateForm {
   measure(field: Field) {
     Row({ space: 8 }) {
       TextInput({ text: this.value(field), placeholder: '数值' }).layoutWeight(1)
-        .type(InputType.NUMBER_DECIMAL).backgroundColor(C.fieldBg).fontColor(C.ink).placeholderColor(C.muted)
-        .height(48).onChange((text: string) => {
+        .type(InputType.NUMBER_DECIMAL).fontSize(15).fontColor(C.ink).placeholderColor(C.muted)
+        .backgroundColor(C.quiet).borderRadius(10)
+        .height(44).onChange((text: string) => {
           const item: Unit = { value: Number(text), unit: this.unit(field) }
           this.set(field.key, text && Number.isFinite(item.value) ? item : undefined)
         })
       TextInput({ text: this.unit(field), placeholder: '单位' }).width(96)
-        .backgroundColor(C.fieldBg).fontColor(C.ink).placeholderColor(C.muted).height(48)
+        .fontSize(15).fontColor(C.ink).placeholderColor(C.muted).backgroundColor(C.quiet).borderRadius(10).height(44)
         .onChange((text: string) => {
           const item: Unit = { value: Number(this.value(field)), unit: text }
           this.set(field.key, item)
@@ -136,7 +142,7 @@ export struct TemplateForm {
 
   @Builder
   field(field: Field) {
-    Text(field.label).fontSize(14).fontColor(C.muted).margin({ top: 6 })
+    Text(field.label).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink).margin({ top: 4 })
     if (field.type === 'enum' || field.type === 'emoji-picker' || field.type === 'catalog') {
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         if (field.type === 'catalog') {
@@ -160,7 +166,7 @@ export struct TemplateForm {
     } else {
       TextInput({ text: String(this.data[field.key] ?? ''), placeholder: field.type === 'date' ? 'YYYY-MM-DD' : field.label })
         .type(field.type === 'number' ? InputType.NUMBER_DECIMAL : InputType.Normal)
-        .height(48).backgroundColor(C.fieldBg).fontColor(C.ink).placeholderColor(C.muted)
+        .height(44).fontSize(15).fontColor(C.ink).placeholderColor(C.muted).backgroundColor(C.quiet).borderRadius(10)
         .onChange((text: string) => {
           if (field.type === 'number') {
             this.set(field.key, text && Number.isFinite(Number(text)) ? Number(text) : undefined)
@@ -172,8 +178,9 @@ export struct TemplateForm {
   }
 
   build() {
-    Column({ space: 10 }) {
-      if (this.manifest.kinds?.length) {
+    Column({ space: 12 }) {
+      if (this.manifest.kinds?.length && (!this.locked || this.kind !== 'standard')) {
+        Text('记录类型').fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink)
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           ForEach(this.manifest.kinds, (entry: Kind) => {
             if (!this.locked || this.kind === entry.key) {
@@ -188,6 +195,7 @@ export struct TemplateForm {
       ForEach(fieldsFor(this.manifest, this.kind), (field: Field) => {
         this.field(field)
       }, (field: Field) => this.kind + ':' + field.key)
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+    .backgroundColor(C.surface).border({ width: 1, color: C.line, radius: 16 })
   }
 }

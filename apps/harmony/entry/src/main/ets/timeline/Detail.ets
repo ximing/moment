@@ -5,7 +5,7 @@ import { iconLabel } from '../core/Icons'
 import { Avatar, Feedback, MomentBody, removeMoment, resolveCards, TimelineIcon } from './Cards'
 import { Movie, Gallery } from './Playback'
 import {
-  Moment, MediaItem, CommentRow, commentRows, Comments, EMOJIS, gallery, canEditMoment, photoRatio, reactionLabel, filterParam, retainContent
+  Moment, MediaItem, CommentRow, commentRows, Comments, EMOJIS, gallery, canEditMoment, photoRatio, reactionLabel, reactionTotal, filterParam, retainContent
 } from './TimelineModel'
 
 interface CommentInput { content: string }
@@ -45,6 +45,7 @@ export struct MomentPage {
   @State fetching: boolean = false
   @State galleryOpen: boolean = false
   @State photoIndex: number = 0
+  @State widthVp: number = 360
   private gen: number = 0
   private commentGen: number = 0
   private retryCommentsPage: boolean = false
@@ -215,47 +216,74 @@ export struct MomentPage {
     }, (item: MediaItem) => item.id + item.url)
   }
 
+  private inset(): number {
+    return this.widthVp < 330 ? 12 : 16
+  }
+
   @Builder
   reactionBar() {
-    Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(EMOJIS, (emoji: string) => {
-        Row({ space: 3 }) {
-          TimelineIcon({ value: emoji, iconSize: 22 })
-          Text(reactionLabel(this.post!, emoji).slice(emoji.length).trim()).fontSize(12)
-            .fontColor(this.post!.myReaction === emoji ? C.selectFg : C.ink)
-        }.height(44).constraintSize({ minWidth: 44 }).justifyContent(FlexAlign.Center).padding({ left: 6, right: 6 })
-          .borderRadius(22).backgroundColor(this.post!.myReaction === emoji ? C.select : C.surface)
-          .margin({ right: 4, bottom: 4 }).enabled(!this.sending)
-          .accessibilityText((this.post!.myReaction === emoji ? '已选中，' : '') +
-            reactionLabel(this.post!, emoji).replace(emoji, iconLabel(emoji)))
-          .onClick(() => this.react(emoji))
-      }, (emoji: string) => emoji + reactionLabel(this.post!, emoji) + (this.post!.myReaction === emoji ? 'y' : 'n'))
-    }.width('100%')
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        Text('回应').fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink)
+        if (reactionTotal(this.post!)) {
+          Text(String(reactionTotal(this.post!))).fontSize(13).fontColor(C.muted)
+        }
+      }.width('100%')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(EMOJIS, (emoji: string) => {
+          Row({ space: 3 }) {
+            TimelineIcon({ value: emoji, iconSize: 21 })
+            if (reactionLabel(this.post!, emoji) !== emoji) {
+              Text(reactionLabel(this.post!, emoji).slice(emoji.length).trim()).fontSize(12).flexShrink(1)
+                .minFontSize(10).maxFontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontColor(this.post!.myReaction === emoji ? C.accent : C.muted)
+            }
+          }.height(42).width(this.widthVp >= 560 ? '10%' : '20%').justifyContent(FlexAlign.Center)
+            .borderRadius(12).backgroundColor(this.post!.myReaction === emoji ? C.wash : Color.Transparent)
+            .enabled(!this.sending).accessibilityGroup(true)
+            .accessibilityText((this.post!.myReaction === emoji ? '已选中，' : '') +
+              reactionLabel(this.post!, emoji).replace(emoji, iconLabel(emoji)))
+            .onClick(() => this.react(emoji))
+        }, (emoji: string) => emoji + reactionLabel(this.post!, emoji) + (this.post!.myReaction === emoji ? 'y' : 'n'))
+      }.width('100%')
+    }.alignItems(HorizontalAlign.Start).width('100%')
   }
 
   @Builder
   commentList() {
-    Text('评论 · ' + this.post!.commentCount).fontSize(17).fontWeight(FontWeight.Medium).fontColor(C.ink)
-    ForEach(this.comments, (item: CommentRow) => {
+    Row({ space: 6 }) {
+      Text('评论').fontSize(16).fontWeight(FontWeight.Medium).fontColor(C.ink)
+      Text(String(this.post!.commentCount)).fontSize(13).fontColor(C.muted)
+    }.width('100%')
+    ForEach(this.comments, (item: CommentRow, i: number) => {
+      if (i > 0) {
+        Divider().color(C.line)
+      }
       Row({ space: 10 }) {
-        Avatar({ person: item.author })
-        Column({ space: 4 }) {
-          Text(item.author.nickname).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink)
-          Text(relativeTime(item.createdAt)).fontSize(12).fontColor(C.muted)
-          Text(item.content).fontSize(15).fontColor(C.ink).lineHeight(22).copyOption(CopyOptions.LocalDevice)
+        Avatar({ person: item.author, diameter: 34 })
+        Column({ space: 5 }) {
+          Row({ space: 6 }) {
+            Column({ space: 2 }) {
+              Text(item.author.nickname).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(relativeTime(item.createdAt)).fontSize(12).lineHeight(16).fontColor(C.muted)
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            if (item.author.id === api.userId) {
+              Text('删除').fontSize(13).fontColor(C.muted).height(44).width(44).textAlign(TextAlign.End)
+                .enabled(!this.sending).onClick(() => this.comment(item.id))
+            }
+          }.width('100%')
+          Text(item.content).fontSize(16).fontColor(C.ink).lineHeight(25).copyOption(CopyOptions.LocalDevice)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        if (item.author.id === api.userId) {
-          Text('删除').fontSize(13).fontColor(C.danger).height(44).width(44).textAlign(TextAlign.Center)
-            .enabled(!this.sending).onClick(() => this.comment(item.id))
-        }
       }.width('100%').alignItems(VerticalAlign.Top)
-    }, (item: CommentRow) => item.id + item.author.nickname + (item.author.avatarUrl ?? '') + relativeTime(item.createdAt))
+    }, (item: CommentRow, i: number) => i + ':' + item.id + item.author.nickname +
+      (item.author.avatarUrl ?? '') + relativeTime(item.createdAt))
     if (this.fetching) {
       LoadingProgress().width(28).height(28).color(C.action)
     } else if (this.commentError) {
       Feedback({ message: this.commentError, button: '重试', action: () => this.fetchComments(this.retryCommentsPage) })
     } else if (this.cursor) {
-      Button('加载更多评论').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
+      Button('加载更多评论').fontSize(14).fontColor(C.accent).backgroundColor(Color.Transparent).height(44)
         .onClick(() => this.fetchComments(true))
     } else if (this.comments.length === 0) {
       Feedback({ message: '还没有评论，写下第一句回应。' })
@@ -264,13 +292,19 @@ export struct MomentPage {
 
   @Builder
   body() {
-    Column({ space: 16 }) {
-      MomentBody({ item: this.post!, detail: true })
-      this.mediaView()
-      this.reactionBar()
-      Divider().color(C.line)
-      this.commentList()
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+    Column({ space: 12 }) {
+      Column({ space: 12 }) {
+        MomentBody({ item: this.post!, detail: true })
+        this.mediaView()
+        Divider().color(C.line)
+        this.reactionBar()
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: this.inset(), right: this.inset(), top: 14, bottom: 10 })
+        .borderRadius(16).backgroundColor(C.surface).border({ width: 1, color: C.line })
+      Column({ space: 12 }) {
+        this.commentList()
+      }.width('100%').padding(this.inset()).borderRadius(16).backgroundColor(C.surface)
+        .border({ width: 1, color: C.line })
+    }.width('100%').padding({ left: this.inset(), right: this.inset(), top: 4, bottom: 20 })
   }
 
   build() {
@@ -288,17 +322,23 @@ export struct MomentPage {
         }.align(Alignment.Top).width('100%').layoutWeight(1)
         Row({ space: 8 }) {
           TextArea({ text: this.draft, placeholder: '写评论…' }).fontSize(16).fontColor(C.ink)
-            .backgroundColor(C.fieldBg).placeholderColor(C.muted).maxLines(4).maxLength(1000)
+            .backgroundColor(C.quiet).placeholderColor(C.muted).maxLines(4).maxLength(1000)
+            .borderRadius(12).padding({ left: 14, right: 14, top: 11, bottom: 11 })
             .constraintSize({ minHeight: 44 }).layoutWeight(1).onChange((value: string) => this.draft = value)
-          Button('发送').height(44).fontColor(C.actionFg).backgroundColor(C.action)
+          Button('发送', { type: ButtonType.Normal }).height(44).width(68).borderRadius(12)
+            .fontSize(15).fontWeight(FontWeight.Medium).padding(0)
+            .fontColor(this.draft.trim() ? C.actionFg : C.muted)
+            .backgroundColor(this.draft.trim() ? C.action : C.quiet)
             .enabled(!this.sending && !!this.draft.trim()).onClick(() => this.comment())
-        }.width('100%').padding(12).backgroundColor(C.surface)
+        }.width('100%').padding({ left: this.inset(), right: this.inset(), top: 10, bottom: 10 })
+          .alignItems(VerticalAlign.Bottom).backgroundColor(C.surface).border({ width: { top: 1 }, color: C.line })
       } else if (this.error) {
         Feedback({ message: this.error, button: '重试', action: () => this.reload() })
       } else {
         LoadingProgress().color(C.action).width(32).height(32)
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
+      .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width) })
       .bindContentCover($$this.galleryOpen, this.fullGallery)
   }
 }

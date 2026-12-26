@@ -14,7 +14,10 @@ import { deliverCompose, dismissCompose, endEditing, hasDraft, openDraft } from 
 
 const labels: string[] = ['时刻流','我的链','通知','我']
 const icons: Resource[] = [
-  $r('app.media.nav_house'), $r('app.media.nav_link_2'), $r('app.media.nav_bell'), $r('app.media.nav_user')
+  $r('sys.symbol.house'), $r('sys.symbol.rectangle_on_rectangle'), $r('sys.symbol.bell'), $r('sys.symbol.person')
+]
+const activeIcons: Resource[] = [
+  $r('sys.symbol.house_fill'), $r('sys.symbol.rectangle_on_rectangle_fill'), $r('sys.symbol.bell_fill'), $r('sys.symbol.person_fill')
 ]
 
 @Entry
@@ -201,7 +204,7 @@ struct Index {
           Text(this.stack.some((page: Page) => page.page === 'compose') ? '请先保留或放弃当前草稿' : '收到待导入的内容').fontSize(14).fontColor(C.ink).layoutWeight(1)
           Button('忽略').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
             .onClick(() => dismissCompose())
-          Button(p.page === 'compose' ? '处理草稿' : this.stack.some((page: Page) => page.page === 'compose') ? '回到编辑' : '打开').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
+          Button(p.page === 'compose' ? '处理草稿' : this.stack.some((page: Page) => page.page === 'compose') ? '回到编辑' : '打开').height(44).fontSize(14).fontColor(C.accent).backgroundColor(C.surface)
             .onClick(() => { this.acceptCompose() })
         }.width('100%').padding(8).backgroundColor(C.date)
       } else if (this.pendingLink && p.key === this.stack[this.stack.length-1].key) {
@@ -209,7 +212,7 @@ struct Index {
           Text('收到时刻链接').fontSize(14).fontColor(C.ink).layoutWeight(1)
           Button('忽略').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
             .onClick(() => this.dismissLink())
-          Button('打开').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
+          Button('打开').height(44).fontSize(14).fontColor(C.accent).backgroundColor(C.surface)
             .onClick(() => this.receive())
         }.width('100%').padding({left: 16,right: 10,top: 6,bottom: 6}).backgroundColor(C.date)
       } else if (this.updateState === 'available' && this.stack.length === 1 && !this.keyboard && !this.layout.upper) {
@@ -218,14 +221,14 @@ struct Index {
             .maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
           Button('稍后').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
             .onClick(() => market.later())
-          Button('查看更新').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
+          Button('查看更新').height(44).fontSize(14).fontColor(C.accent).backgroundColor(C.surface)
             .onClick(() => { checkUpdate(true) })
         }.width('100%').padding({left: 16,right: 10,top: 6,bottom: 6}).backgroundColor(C.date)
       }
       if (p.page === 'feed' && this.draftAvailable && this.stack.length === 1 && !this.keyboard) {
         Row({space: 8}) {
           Text('本机有一份未发布的草稿').fontSize(14).fontColor(C.ink).layoutWeight(1)
-          Text('继续编辑').fontColor(C.tag).fontSize(14).height(44)
+          Text('继续编辑').fontColor(C.accent).fontSize(14).height(44)
         }.padding({ left: 16, right: 16 }).width('100%').backgroundColor(C.date)
           .onClick(() => openDraft())
       }
@@ -274,18 +277,20 @@ struct Index {
   tab(i: number) {
     Flex({direction: this.layout.rail > 80 ? FlexDirection.Row : FlexDirection.Column,alignItems: ItemAlign.Center,justifyContent: FlexAlign.Center}) {
       Stack({alignContent: Alignment.TopEnd}) {
-        Image(icons[i]).width(23).height(23).opacity(this.stack[0].page === tabs[i] ? 1 : 0.68)
+        SymbolGlyph(this.stack[0].page === tabs[i] ? activeIcons[i] : icons[i]).fontSize(21)
+          .fontColor([this.stack[0].page === tabs[i] ? C.accent : C.muted])
         if (i === 2 && this.unread) {
-          Text(this.unread > 99 ? '99+' : String(this.unread)).fontSize(10).fontColor(C.actionFg).fontWeight(FontWeight.Bold)
+          Text(this.unread > 99 ? '99+' : String(this.unread)).fontSize(10).fontColor(C.surface).fontWeight(FontWeight.Medium)
             .padding({left: 4,right: 4}).height(16).constraintSize({minWidth: 16}).borderRadius(8)
             .textAlign(TextAlign.Center).backgroundColor(C.danger).translate({x: 10,y: -5})
         }
       }.margin({right: this.layout.rail > 80 ? 12 : 0})
-      Text(labels[i]).fontColor(this.stack[0].page === tabs[i] ? C.ink : C.muted)
-        .fontWeight(this.stack[0].page === tabs[i] ? FontWeight.Bold : FontWeight.Normal)
-        .fontSize(this.layout.rail > 80 ? 16 : 12).margin({top: this.layout.rail > 80 ? 0 : 3})
-    }.width('100%').height(this.layout.rail > 80 ? 50 : 56).borderRadius(18)
-      .backgroundColor(this.stack[0].page === tabs[i] ? C.fieldBg : Color.Transparent)
+      Text(labels[i]).fontColor(this.stack[0].page === tabs[i] ? C.accent : C.muted)
+        .fontWeight(this.stack[0].page === tabs[i] ? FontWeight.Medium : FontWeight.Normal)
+        .fontSize(this.layout.rail > 80 ? 15 : 11).margin({top: this.layout.rail > 80 ? 0 : 4})
+    }.width('100%').height(this.layout.rail > 80 ? 46 : 56).borderRadius(16)
+      .backgroundColor(this.layout.rail && this.stack[0].page === tabs[i] ? C.wash : Color.Transparent)
+      .accessibilityText(i === 2 && this.unread ? labels[i] + '，' + this.unread + ' 条未读' : labels[i]).accessibilityGroup(true)
       .onClick(() => Nav.home(tabs[i]))
   }
 
@@ -293,7 +298,12 @@ struct Index {
   rail() {
     Scroll() {
       Column({space: 10}) {
-        Image($r('app.media.logo')).width(44).height(44).borderRadius(14).margin({top: 14,bottom: 10})
+        Row({space: 10}) {
+          Image($r('app.media.logo')).width(32).height(32).borderRadius(10)
+          if (this.layout.rail > 80) {
+            Text('时刻').fontSize(19).letterSpacing(1).fontWeight(FontWeight.Bold).fontColor(C.ink)
+          }
+        }.margin({top: 16,bottom: 18})
         ForEach(tabs,(tab: string,i: number) => {
           this.tab(i)
         })
@@ -321,12 +331,13 @@ struct Index {
           Column() { Side({tab: this.stack[0].page}) }.height(this.layout.lower || '100%').width(this.layout.right)
             .margin({left: this.layout.upper ? 0 : this.layout.gap,top: this.layout.upper ? this.layout.gap : 0})
         }
-      }.layoutWeight(1).width('100%').backgroundColor(C.line)
+      }.layoutWeight(1).width('100%').backgroundColor(this.layout.gap > 1 ? C.quiet : C.line)
       if (!this.layout.rail && (this.stack.length === 1 || this.layout.right) && !this.keyboard) {
         Row() {
           this.pair(0)
           this.pair(2)
-        }.width('100%').padding({top: 4,bottom: 4}).backgroundColor(C.surface).justifyContent(FlexAlign.SpaceBetween)
+        }.width('100%').padding({top: 3,bottom: 4}).border({width: {top: 1},color: C.line})
+          .backgroundColor(C.surface).justifyContent(FlexAlign.SpaceBetween)
       }
     }.width('100%').height('100%')
   }
@@ -341,18 +352,18 @@ struct Index {
       } else if (!this.ready) {
         LoadingProgress().color(C.action).width(44)
       } else if (!this.loggedIn) {
-        Login({registering: $registering, busy: $loginBusy})
+        Login({registering: $registering, busy: $loginBusy, layout: this.layout})
       } else {
         this.workspace()
         if (this.assistantVisit > 0) {
           Stack({alignContent: Alignment.BottomEnd}) {
-            Column().width('100%').height('100%').backgroundColor('#66232323')
+            Column().width('100%').height('100%').backgroundColor('#52000000')
               .onClick(() => { Nav.closeAssistant() })
             Column() {
               Assistant({routeId: this.chainContext, extra: this.momentContext, visit: this.assistantVisit})
             }.width(this.layout.right ? Math.min(this.layout.right,560) : '100%')
               .height(this.layout.lower ? this.layout.lower + 64 : this.keyboard ? '100%' : '88%').backgroundColor(C.bg)
-              .borderRadius({topLeft: 22,topRight: 22}).clip(true)
+              .borderRadius({topLeft: 24,topRight: 24}).clip(true)
           }.width('100%').height('100%').visibility(this.showAssistant ? Visibility.Visible : Visibility.None)
         }
       }

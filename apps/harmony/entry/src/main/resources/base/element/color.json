@@ -2,7 +2,7 @@
   "color": [
     {
       "name": "bg",
-      "value": "#fff9f2"
+      "value": "#f4f5f7"
     },
     {
       "name": "surface",
@@ -10,79 +10,79 @@
     },
     {
       "name": "ink",
-      "value": "#232323"
+      "value": "#1a1b20"
     },
     {
       "name": "muted",
-      "value": "#6b635c"
+      "value": "#696c75"
     },
     {
       "name": "line",
-      "value": "#e8d5c4"
+      "value": "#e7e8eb"
     },
     {
       "name": "stroke",
-      "value": "#c4a48a"
+      "value": "#c6c8ce"
+    },
+    {
+      "name": "fieldBg",
+      "value": "#f3f4f6"
+    },
+    {
+      "name": "quiet",
+      "value": "#edeef1"
     },
     {
       "name": "action",
-      "value": "#ff6b35"
+      "value": "#c4431c"
     },
     {
       "name": "actionFg",
       "value": "#ffffff"
     },
     {
+      "name": "accent",
+      "value": "#b24119"
+    },
+    {
+      "name": "wash",
+      "value": "#fceee2"
+    },
+    {
       "name": "select",
-      "value": "#ffc93c"
+      "value": "#ffe0c8"
     },
     {
       "name": "selectFg",
-      "value": "#232323"
+      "value": "#853513"
     },
     {
       "name": "date",
-      "value": "#f3edfb"
+      "value": "#fbede2"
     },
     {
       "name": "tag",
-      "value": "#1f9d8a"
+      "value": "#435873"
     },
     {
       "name": "focus",
-      "value": "#8b5fc7"
+      "value": "#9b4528"
     },
     {
       "name": "danger",
-      "value": "#e8507a"
+      "value": "#b23a44"
     },
     {
-      "name": "fieldBg",
-      "value": "#fff6ee"
+      "name": "subtle",
+      "value": "#8b8e96"
     },
     {
       "name": "secondaryBg",
-      "value": "#12232323"
+      "value": "#102c251f"
     },
     {
       "name": "dangerSoft",
-      "value": "#12e8507a"
-    },
-    {
-      "name": "dotBlue",
-      "value": "#2ec4b6"
-    },
-    {
-      "name": "dotPink",
-      "value": "#e8507a"
-    },
-    {
-      "name": "dotMint",
-      "value": "#1f9d8a"
-    },
-    {
-      "name": "dotPurple",
-      "value": "#8b5fc7"
+      "value": "#fff0ee"
     }
   ]
 }

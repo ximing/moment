@@ -101,8 +101,8 @@ struct FootprintMap {
             Text(pinText(pin)).fontColor(C.ink).fontSize(16)
             Text(localTime(pin.happenedAt, new Date().getTimezoneOffset())).fontColor(C.muted).fontSize(13)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Text('›').fontSize(24).fontColor(C.stroke)
-        }.width('100%').padding(14).borderRadius(14).backgroundColor(C.surface)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+        }.width('100%').padding(14).borderRadius(16).backgroundColor(C.surface).border({ width: 1, color: C.line })
           .onClick(() => Nav.open('moment', pin.momentId))
       }, (pin: Pin) => pin.momentId)
     }.width('100%')
@@ -180,6 +180,7 @@ export struct AggregatePane {
           Text(chart.latest).fontSize(12).fontColor(C.muted)
         }.width('100%')
       }.alignItems(HorizontalAlign.Start).padding(16).width('100%').backgroundColor(C.surface).borderRadius(16)
+          .border({ width: 1, color: C.line })
     }, (chart: Curve) => chart.title)
   }
 
@@ -210,11 +211,18 @@ export struct AggregatePane {
             Text('已加载的范围里还没有这段行程的时刻。').fontSize(14).fontColor(C.muted)
           }
           ForEach(section.moments, (m: Moment) => {
-            Text(wallTime(m) + ' · ' + (m.content || '查看时刻') + ' ›').width('100%').fontColor(C.ink)
-              .fontSize(14).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ minHeight: 44 })
-              .onClick(() => Nav.open('moment', m.id))
+            Row({ space: 8 }) {
+              Column({ space: 3 }) {
+                Text(wallTime(m)).fontSize(12).fontColor(C.muted)
+                Text(m.content || '查看时刻').fontSize(15).lineHeight(22).fontColor(C.ink)
+                  .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+            }.width('100%').constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 4 })
+              .border({ width: { top: 1 }, color: C.line }).onClick(() => Nav.open('moment', m.id))
           }, (m: Moment) => m.id)
         }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor(C.surface).borderRadius(16)
+          .border({ width: 1, color: C.line })
       })
     }
   }
@@ -254,8 +262,9 @@ export struct AggregatePane {
                 Text(entry.note).fontSize(14).fontColor(C.muted)
               }
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Text('›').fontSize(22).fontColor(C.stroke)
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
           }.width('100%').padding(14).backgroundColor(C.surface).borderRadius(16)
+            .border({ width: 1, color: C.line })
             .onClick(() => Nav.open('moment', entry.momentId))
         }, (entry: AxisItem) => entry.momentId)
       } else if (this.view === 'moodline') {
@@ -268,6 +277,7 @@ export struct AggregatePane {
             this.moodIcons(day)
             Text('× ' + day.count).fontSize(14).fontColor(C.ink)
           }.width('100%').padding(14).backgroundColor(C.surface).borderRadius(16)
+            .border({ width: 1, color: C.line })
         }, (day: Mood) => day.date + day.mood + ':' + day.count)
       }
     }.width('100%')

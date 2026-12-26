@@ -167,31 +167,45 @@ export struct Header {
     const chain = ['chain','settings','recap','search'].includes(top.page) ? top.id : ''
     Nav.open('assistant',chain,top.page === 'moment' ? top.id : '')
   }
+  @Prop close: boolean = false
+  @Prop primary: boolean = false
   @Prop action: string = ''
   onAction: () => void = () => {}
 
   build() {
-    Row({ space: 4 }) {
+    Row({space: 2}) {
       if (this.back) {
         Button({type: ButtonType.Circle}) {
-          Image($r('app.media.nav_chevron_left')).width(24).height(24)
-        }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(() => { Nav.back() })
+          SymbolGlyph(this.close ? $r('sys.symbol.xmark') : $r('sys.symbol.arrow_left'))
+            .fontSize(21).fontColor([C.ink])
+        }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(this.close ? '关闭' : '返回')
+          .onClick(() => { Nav.back() })
       }
-      Text(this.title).fontSize(this.back ? 19 : 24).fontWeight(FontWeight.Bold).fontColor(C.ink)
+      Text(this.title).fontSize(this.back ? 19 : 23).fontWeight(FontWeight.Bold).fontColor(C.ink)
         .maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis}).layoutWeight(1)
       if (this.showAssistant && this.currentPage !== 'invite' && (this.momentId || !['chain','moment'].includes(this.currentPage))) {
         Button({type: ButtonType.Circle}) {
-          Image($r('app.media.nav_message_circle')).width(21).height(21)
+          SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(20).fontColor([C.ink])
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('问问时刻').onClick(() => this.ask())
       }
       if (this.secondary) {
-        Button(this.secondary).fontSize(14).fontColor(C.tag).height(44).padding({left: 8,right: 8})
+        Button(this.secondary).fontSize(14).fontColor(C.muted).height(44).padding({left: 8,right: 8})
           .backgroundColor(Color.Transparent).onClick(() => this.onSecondary())
       }
-      if (this.action) {
-        Button(this.action).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.tag)
-          .height(44).backgroundColor(Color.Transparent).onClick(() => this.onAction())
+      if (this.action === '更多') {
+        Button({type: ButtonType.Circle}) {
+          SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(21).fontColor([C.ink])
+        }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(this.action)
+          .onClick(() => this.onAction())
+      } else if (this.action) {
+        Button({type: ButtonType.Normal}) {
+          Text(this.action).fontSize(14).fontWeight(FontWeight.Medium).maxLines(1)
+            .fontColor(this.primary ? C.actionFg : C.accent)
+            .height(32).padding({left: this.primary ? 16 : 8,right: this.primary ? 16 : 8})
+            .backgroundColor(this.primary ? C.action : Color.Transparent).borderRadius(16)
+        }.height(44).padding(0).backgroundColor(Color.Transparent).borderRadius(20)
+          .accessibilityText(this.action).onClick(() => this.onAction())
       }
-    }.width('100%').height(60).padding({left: this.back ? 6 : 18, right: 8}).backgroundColor(C.bg)
+    }.width('100%').height(56).padding({left: this.back ? 4 : 16,right: this.primary ? 14 : 8}).backgroundColor(C.bg)
   }
 }

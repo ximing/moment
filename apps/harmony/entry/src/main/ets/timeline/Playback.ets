@@ -141,16 +141,28 @@ export struct Recording {
 
   build() {
     Row({ space: 8 }) {
-      Button(this.loading ? '…' : this.playing ? 'Ⅱ' : '▶')
-        .fontSize(16).fontColor(C.actionFg).backgroundColor(C.action).width(44).height(44)
+      Button({ type: ButtonType.Circle }) {
+        if (this.loading) {
+          LoadingProgress().width(19).height(19).color(C.accent)
+        } else if (this.playing) {
+          Row({ space: 4 }) {
+            Rect({ width: 4, height: 16 }).radius(1).fill(C.accent)
+            Rect({ width: 4, height: 16 }).radius(1).fill(C.accent)
+          }
+        } else {
+          Polygon({ width: 13, height: 16 }).points([[0, 0], [13, 8], [0, 16]])
+            .fill(C.accent).margin({ left: 2 })
+        }
+      }.width(44).height(44).backgroundColor(Color.Transparent)
         .accessibilityText(this.playing ? '暂停语音' : '播放语音').onClick(() => this.toggle())
-      Text(duration(this.elapsed) + ' / ' + duration(this.lengthMs()))
-        .fontSize(12).fontColor(C.muted)
       Slider({ value: this.elapsed, min: 0, max: Math.max(this.lengthMs(), 1) })
-        .layoutWeight(1).selectedColor(C.action).trackColor(C.line).blockColor(C.action)
+        .layoutWeight(1).selectedColor(C.action).trackColor(C.stroke).blockColor(C.action)
+        .blockSize({ width: 14, height: 14 }).trackThickness(3)
         .enabled(this.lengthMs() > 0 && !this.loading).accessibilityText('语音播放进度')
         .onChange((value: number, mode: SliderChangeMode) => this.seek(value, mode))
-    }.width('100%').padding(6).backgroundColor(C.fieldBg).borderRadius(16)
+      Text(duration(this.elapsed) + ' / ' + duration(this.lengthMs()))
+        .fontSize(12).fontColor(C.muted).padding({ right: 12 })
+    }.width('100%').backgroundColor(C.fieldBg).borderRadius(12)
   }
 }
 
@@ -261,9 +273,11 @@ export struct Gallery {
           Text('存文件').height(44).fontSize(14).fontColor(C.tag).padding({ right: 12 })
             .accessibilityText('保存原图到文件').onClick(() => this.save('file'))
         }
-        Button('关闭').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(20).fontColor([C.ink])
+        }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('关闭')
           .onClick(() => this.visible = false)
-      }.width('100%').padding(16)
+      }.width('100%').padding({ left: 16, right: 6, top: 6, bottom: 6 })
       Swiper() {
         ForEach(this.pictures, (picture: MediaItem) => {
           Stack() {
@@ -273,12 +287,15 @@ export struct Gallery {
       }.index(this.index).loop(this.pictures.length > 1).indicator(false).layoutWeight(1).width('100%')
         .onChange((i: number) => this.index = i)
       Row({ space: 8 }) {
-        Button('分享').height(44).fontSize(14).layoutWeight(1).padding(0).fontColor(C.actionFg).backgroundColor(C.action)
+        Button('分享', { type: ButtonType.Normal }).height(44).borderRadius(12).fontSize(14)
+          .layoutWeight(1).padding(0).fontColor(C.actionFg).backgroundColor(C.action)
           .enabled(!this.saving).accessibilityText('分享原图').onClick(() => this.save('share'))
-        Button('上一张').height(44).fontSize(14).layoutWeight(1).padding(0).fontColor(C.ink).backgroundColor(C.secondaryBg)
+        Button('上一张', { type: ButtonType.Normal }).height(44).borderRadius(12).fontSize(14)
+          .layoutWeight(1).padding(0).fontColor(C.ink).backgroundColor(C.quiet)
           .enabled(this.pictures.length > 1)
           .onClick(() => this.index = (this.index + this.pictures.length - 1) % this.pictures.length)
-        Button('下一张').height(44).fontSize(14).layoutWeight(1).padding(0).fontColor(C.ink).backgroundColor(C.secondaryBg)
+        Button('下一张', { type: ButtonType.Normal }).height(44).borderRadius(12).fontSize(14)
+          .layoutWeight(1).padding(0).fontColor(C.ink).backgroundColor(C.quiet)
           .enabled(this.pictures.length > 1)
           .onClick(() => this.index = (this.index + 1) % this.pictures.length)
       }.padding(16).width('100%').constraintSize({ maxWidth: 420 })

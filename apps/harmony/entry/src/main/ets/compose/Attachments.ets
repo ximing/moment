@@ -6,7 +6,6 @@ import { Asset, choose, photo, removeAsset, video, VoiceRecorder } from './Captu
 import { persistAsset } from './Local'
 import { ExifInfo, MediaRow, recordingItem, settleRecording } from './Draft'
 import { Slots } from './Multipart'
-import { FormChip } from './Fields'
 
 function clock(seconds: number): string {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
@@ -22,6 +21,7 @@ export struct Attachments {
   @Link processing: string
   @Link recording: boolean
   @Prop progress: Slots = {}
+  @State private available: number = 280
   @State elapsed: number = 0
   onRemove: (id: string) => void = () => {}
   onChange: (items: ExifInfo[], added: number) => void = () => {}
@@ -160,38 +160,46 @@ export struct Attachments {
     this.onChange([], 0)
   }
 
+  private tileSide(): number {
+    const columns = Math.min(6, Math.max(2, Math.floor((this.available + 8) / 84)))
+    return Math.max(1, Math.floor((this.available - (columns - 1) * 8) / columns))
+  }
+
   @Builder
   tile(uri: string, id: string, videoItem: boolean) {
     Stack({ alignContent: Alignment.TopEnd }) {
       if (uri) {
-        Image(uri).width(84).height(84).objectFit(ImageFit.Cover).borderRadius(12)
+        Image(uri).width('100%').height('100%').objectFit(ImageFit.Cover)
       } else {
-        Text(videoItem ? '原视频' : '原图片').fontSize(13).fontColor(C.muted).backgroundColor(C.fieldBg)
-          .width(84).height(84).borderRadius(12).textAlign(TextAlign.Center)
+        Text(videoItem ? '原视频' : '原图片').fontSize(13).fontColor(C.muted)
+          .width('100%').height('100%').textAlign(TextAlign.Center)
       }
       if (videoItem) {
-        Text('视频').fontColor(C.bg).backgroundColor(C.ink).fontSize(12).padding(4)
-          .borderRadius(6).align(Alignment.BottomStart)
+        SymbolGlyph($r('sys.symbol.video')).fontSize(16).fontColor([C.ink]).padding(4).backgroundColor(C.surface).borderRadius(6).margin(6).align(Alignment.BottomStart)
       }
       if (!id && this.progress[uri] !== undefined) {
-        Progress({ type: ProgressType.Ring, value: this.progress[uri], total: 100 })
-          .width(38).height(38).color(C.action).backgroundColor(C.surface).borderRadius(20)
+        Stack() {
+          Progress({ type: ProgressType.Ring, value: this.progress[uri], total: 100 })
+            .width(44).height(44).color(C.action).backgroundColor(C.line)
+          Text(this.progress[uri] + '%').fontSize(11).fontColor(C.ink)
+        }.width(48).height(48).backgroundColor(C.surface).borderRadius(24).align(Alignment.Center)
       } else if (!this.processing) {
-        Button('×').width(26).height(26).fontSize(18).padding(0).fontColor(C.bg)
-          .backgroundColor(C.ink).margin(4).accessibilityText('移除附件')
-          .responseRegion({ x: -14, y: -4, width: 44, height: 44 })
-          .onClick(() => {
-            if (this.processing) return
-            if (id) {
-              this.onRemove(id)
-            } else {
-              removeAsset(this.photos.find((p: Asset) => p.uri === uri))
-              this.photos = this.photos.filter((p: Asset) => p.uri !== uri)
-              this.onChange([], 0)
-            }
-          })
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([C.ink])
+        }.width(24).height(24).padding(0).backgroundColor(C.surface).margin(5)
+        .accessibilityText('移除附件').responseRegion({ x: -15, y: -5, width: 44, height: 44 })
+        .onClick(() => {
+          if (this.processing) return
+          if (id) {
+            this.onRemove(id)
+          } else {
+            removeAsset(this.photos.find((p: Asset) => p.uri === uri))
+            this.photos = this.photos.filter((p: Asset) => p.uri !== uri)
+            this.onChange([], 0)
+          }
+        })
       }
-    }.width(84).height(84)
+    }.width(this.tileSide()).height(this.tileSide()).backgroundColor(C.quiet).borderRadius(10).clip(true)
   }
 
   @Builder
@@ -201,24 +209,115 @@ export struct Attachments {
         Recording({ item: recordingItem(take.uri, take.mime, take.seconds || 0), localPath: take.path })
       }, (take: Asset) => take.path)
     }
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-      if (this.recording) {
-        FormChip({ label: '停止录音', selected: true, tap: () => { this.stop(true) } })
-        if (this.recordingOrVideo) {
-          FormChip({ label: '取消重录', tap: () => { this.stop(false, true) } })
-        }
-        Text(clock(this.elapsed) + ' / 5:00').fontColor(C.danger).fontSize(16)
-      } else if (this.recordingOrVideo) {
-        if (!this.processing) {
-          FormChip({ label: '重录', tap: () => { this.start() } })
-          FormChip({ label: '移除', tap: () => { this.removeClip() } })
-        }
-      } else {
-        FormChip({ label: '开始录音', selected: true, tap: () => { this.start() } })
-        Text('限 5 分钟').fontSize(13).fontColor(C.muted)
+    if (this.recording) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Row().width(8).height(8).borderRadius(4).backgroundColor(C.danger)
+          Text('正在录音').fontColor(C.ink).fontWeight(FontWeight.Medium).fontSize(15)
+          Blank()
+          Text(clock(this.elapsed) + ' / 5:00').fontColor(C.muted).fontSize(14)
+        }.width('100%')
+        Progress({ type: ProgressType.Linear, value: this.elapsed, total: 300 })
+          .width('100%').color(C.danger).backgroundColor(C.line).margin({ bottom: 6 })
+        Row({ space: 8 }) {
+          if (this.recordingOrVideo) {
+            Button('取消重录', { type: ButtonType.Normal }).fontSize(14).height(44).layoutWeight(1)
+              .fontColor(C.ink).padding(0).backgroundColor(C.surface).borderRadius(10)
+              .onClick(() => { this.stop(false, true) })
+          }
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              Row().width(11).height(11).borderRadius(2).backgroundColor(C.danger)
+              Text('停止录音').fontSize(14).fontWeight(FontWeight.Medium).fontColor(C.danger)
+            }
+          }.height(44).layoutWeight(1).padding(0).backgroundColor(C.dangerSoft).borderRadius(10)
+          .onClick(() => { this.stop(true) })
+        }.width('100%')
+      }.width('100%').padding(12).backgroundColor(C.quiet).borderRadius(12)
+    } else if (this.recordingOrVideo) {
+      if (!this.processing) {
+        Row({ space: 12 }) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.mic')).fontSize(18).fontColor([C.accent])
+              Text('重录').fontSize(14).fontWeight(FontWeight.Medium).fontColor(C.accent)
+            }
+          }.padding(0).height(44).width(84).backgroundColor(C.wash).borderRadius(10).onClick(() => { this.start() })
+          Blank()
+          this.removeButton('移除录音')
+        }.width('100%')
       }
+    } else {
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.mic')).fontSize(21).fontColor([C.accent])
+        Text('开始录音').fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.accent)
+        Blank()
+        Text('最长 5 分钟').fontSize(12).fontColor(C.muted)
+      }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14 })
+      .backgroundColor(C.wash).borderRadius(12).onClick(() => { this.start() })
     }
+  }
+
+  @Builder
+  removeButton(label: string) {
+    Button(label, { type: ButtonType.Normal }).fontSize(14).height(44).padding({ left: 6, right: 6 })
+      .fontColor(C.danger).backgroundColor(Color.Transparent).borderRadius(8)
+      .onClick(() => { this.removeClip() })
+  }
+
+  @Builder
+  movie() {
+    if (this.editing && this.kept.length) {
+      if (this.kept[0].url) {
+        Movie({ item: this.kept[0] })
+      } else {
+        Text('原视频暂时无法播放，保存时将保留').fontSize(13).lineHeight(20).fontColor(C.muted)
+      }
+    } else if (this.recordingOrVideo) {
+      Column() {
+        Video({ controller: this.videoController, src: this.recordingOrVideo.uri, previewUri: this.recordingOrVideo.poster?.uri })
+          .width('100%').aspectRatio(1.78).objectFit(ImageFit.Contain).controls(true).borderRadius(12).clip(true)
+        Row({ space: 8 }) {
+          Text(clock(this.recordingOrVideo.seconds || 0) + '   ' + (this.recordingOrVideo.size / 1048576).toFixed(1) + ' MB')
+            .fontColor(C.muted).fontSize(13).layoutWeight(1)
+          if (!this.processing) {
+            this.removeButton('移除视频')
+          }
+        }.width('100%').constraintSize({ minHeight: 40 })
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  picker() {
+    Row({ space: 8 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          SymbolGlyph(this.type === 'video' ? $r('sys.symbol.video') : $r('sys.symbol.picture')).fontSize(19).fontColor([C.accent])
+          Text(this.type === 'video' ? '选视频' : '选照片').fontSize(14)
+            .fontWeight(FontWeight.Medium).fontColor(C.accent)
+        }
+      }.height(44).layoutWeight(1).padding(0).borderRadius(10).backgroundColor(C.wash)
+      .onClick(() => { this.pick(false) })
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.camera')).fontSize(19).fontColor([C.ink])
+          Text(this.type === 'video' ? '拍视频' : '拍照').fontSize(14).fontColor(C.ink)
+        }
+      }.height(44).layoutWeight(1).padding(0).borderRadius(10).backgroundColor(C.quiet)
+      .onClick(() => { this.pick(true) })
+      if (this.available >= 320) {
+        Text(this.limit()).fontColor(C.muted).fontSize(12)
+      }
+    }.width('100%')
+    if (this.available < 320) {
+      Text(this.limit()).fontColor(C.muted).fontSize(12)
+    }
+  }
+
+  private limit(): string {
+    if (this.type === 'video') return '5 分钟内，最大 500 MB'
+    return this.slots() === (this.type === 'voice' ? 8 : 9) ? '最多 ' + this.slots() + ' 张' : '还可选 ' + this.slots() + ' 张'
   }
 
   build() {
@@ -231,29 +330,13 @@ export struct Attachments {
           if (row.url) {
             Recording({ item: row })
           } else {
-            Text('原录音暂时无法播放，保存时将保留').fontSize(13).fontColor(C.muted)
+            Text('原录音暂时无法播放，保存时将保留').fontSize(13).lineHeight(20).fontColor(C.muted)
           }
         }, (row: MediaRow) => row.id)
       }
       if (this.type === 'video') {
-        if (this.editing && this.kept.length) {
-          if (this.kept[0].url) {
-            Movie({ item: this.kept[0] })
-          } else {
-            Text('原视频暂时无法播放，保存时将保留').fontSize(13).fontColor(C.muted)
-          }
-        } else if (this.recordingOrVideo) {
-          Video({ controller: this.videoController, src: this.recordingOrVideo.uri, previewUri: this.recordingOrVideo.poster?.uri })
-            .width('100%').aspectRatio(1.78).controls(true).borderRadius(14)
-          Row({ space: 10 }) {
-            Text(clock(this.recordingOrVideo.seconds || 0) + ' · ' + (this.recordingOrVideo.size / 1048576).toFixed(1) + ' MB')
-              .fontColor(C.muted).fontSize(14)
-            if (!this.processing) {
-              FormChip({ label: '移除视频', tap: () => { this.removeClip() } })
-            }
-          }
-        }
-      } else if (this.photos.length || this.kept.length) {
+        this.movie()
+      } else if (this.photos.length || this.kept.some((m: MediaRow) => !m.mime.startsWith('audio/'))) {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           ForEach(this.kept.filter((m: MediaRow) => !m.mime.startsWith('audio/')), (row: MediaRow) => {
             this.tile(preview(row), row.id, row.mime.startsWith('video/'))
@@ -261,7 +344,7 @@ export struct Attachments {
           ForEach(this.photos, (item: Asset) => {
             this.tile(item.uri, '', false)
           }, (item: Asset) => item.uri)
-        }
+        }.width('100%')
       }
       if (this.recordingOrVideo && this.progress[this.recordingOrVideo.uri] !== undefined) {
         Row({ space: 8 }) {
@@ -272,14 +355,9 @@ export struct Attachments {
         }.width('100%')
       }
       if (!this.recording && (this.type === 'video' ? !this.editing : this.slots() > 0)) {
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-          space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-          FormChip({ label: this.type === 'video' ? '选视频' : '选照片', tap: () => { this.pick(false) } })
-          FormChip({ label: this.type === 'video' ? '拍视频' : '拍照', tap: () => { this.pick(true) } })
-          Text(this.type === 'video' ? '限 5 分钟 · 500 MB' : '还可选 ' + this.slots() + ' 张')
-            .fontColor(C.muted).fontSize(13)
-        }
+        this.picker()
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
+    .onAreaChange((_old: Area, area: Area) => { this.available = Number(area.width) })
   }
 }

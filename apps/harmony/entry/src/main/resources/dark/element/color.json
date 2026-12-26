@@ -2,87 +2,87 @@
   "color": [
     {
       "name": "bg",
-      "value": "#232323"
+      "value": "#111113"
     },
     {
       "name": "surface",
-      "value": "#3f3933"
+      "value": "#202124"
     },
     {
       "name": "ink",
-      "value": "#fff9f2"
+      "value": "#f1f2f4"
     },
     {
       "name": "muted",
-      "value": "#c4b8ae"
+      "value": "#b2b5bc"
     },
     {
       "name": "line",
-      "value": "#5a5048"
+      "value": "#303236"
     },
     {
       "name": "stroke",
-      "value": "#8a827a"
-    },
-    {
-      "name": "action",
-      "value": "#ff6b35"
-    },
-    {
-      "name": "actionFg",
-      "value": "#ffffff"
-    },
-    {
-      "name": "select",
-      "value": "#ffc93c"
-    },
-    {
-      "name": "selectFg",
-      "value": "#232323"
-    },
-    {
-      "name": "date",
-      "value": "#3f3a4a"
-    },
-    {
-      "name": "tag",
-      "value": "#2ec4b6"
-    },
-    {
-      "name": "focus",
-      "value": "#b89ae0"
-    },
-    {
-      "name": "danger",
-      "value": "#ff7a9a"
+      "value": "#655e56"
     },
     {
       "name": "fieldBg",
-      "value": "#3a342f"
+      "value": "#2b2c30"
+    },
+    {
+      "name": "quiet",
+      "value": "#313237"
+    },
+    {
+      "name": "action",
+      "value": "#ff9966"
+    },
+    {
+      "name": "actionFg",
+      "value": "#291710"
+    },
+    {
+      "name": "accent",
+      "value": "#ffa575"
+    },
+    {
+      "name": "wash",
+      "value": "#402d25"
+    },
+    {
+      "name": "select",
+      "value": "#5c3827"
+    },
+    {
+      "name": "selectFg",
+      "value": "#ffcfad"
+    },
+    {
+      "name": "date",
+      "value": "#403027"
+    },
+    {
+      "name": "tag",
+      "value": "#a0bde1"
+    },
+    {
+      "name": "focus",
+      "value": "#efb292"
+    },
+    {
+      "name": "danger",
+      "value": "#ff9295"
+    },
+    {
+      "name": "subtle",
+      "value": "#99968e"
     },
     {
       "name": "secondaryBg",
-      "value": "#14fff9f2"
+      "value": "#16fff9f2"
     },
     {
       "name": "dangerSoft",
-      "value": "#1aff7a9a"
-    },
-    {
-      "name": "dotBlue",
-      "value": "#5ed9cd"
-    },
-    {
-      "name": "dotPink",
-      "value": "#ff7a9a"
-    },
-    {
-      "name": "dotMint",
-      "value": "#3ec4b0"
-    },
-    {
-      "name": "dotPurple",
-      "value": "#b08bdd"
+      "value": "#48292b"
     }
   ]
 }

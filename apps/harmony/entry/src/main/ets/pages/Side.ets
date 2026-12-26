@@ -1,7 +1,9 @@
 import { api, C, Nav, errorText } from '../core/Core'
 import { transientFailure } from '../core/Session'
+import { ChainMark } from '../chains/Identity'
 
 interface Shortcut {
+  color?: string
   id: string
   icon?: string
   name: string
@@ -58,51 +60,65 @@ export struct Side {
   @Builder
   link(label: string, icon: Resource, page: string) {
     Row({space: 12}) {
-      Image(icon).width(22).height(22)
-      Text(label).fontColor(C.ink).fontSize(16).layoutWeight(1)
-      Image($r('app.media.nav_chevron_left')).rotate({angle: 180}).width(18).height(18)
-    }.width('100%').height(52).padding({left: 14,right: 14}).borderRadius(16).backgroundColor(C.surface)
-      .onClick(() => Nav.open(page))
+      SymbolGlyph(icon).fontSize(19).fontColor([C.ink])
+      Text(label).fontColor(C.ink).fontSize(15).layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+    }.width('100%').height(52).padding({left: 16,right: 16})
+      .accessibilityGroup(true).onClick(() => Nav.open(page))
+  }
+
+  @Builder
+  separator(inset: number) {
+    Row() { Divider().color(C.line).strokeWidth(0.5) }.width('100%').padding({left: inset,right: 16})
   }
 
   build() {
     Scroll() {
-      Column({ space: 12 }) {
-        Row({space: 12}) {
-          Image($r('app.media.logo')).width(46).height(46).borderRadius(14)
-          Column({space: 4}) {
-            Text('时刻').fontSize(23).fontWeight(FontWeight.Bold).fontColor(C.ink)
-            Text(new Date().toLocaleDateString()).fontSize(14).fontColor(C.muted)
-          }.alignItems(HorizontalAlign.Start)
-        }.width('100%').margin({bottom: 8})
-        Button('＋  记一条时刻').width('100%').height(50).fontColor(C.actionFg).backgroundColor(C.action)
-          .onClick(() => Nav.open('compose'))
-        this.link('那年今日',$r('app.media.nav_calendar'),'memories')
-        this.link('问问助手',$r('app.media.nav_message_circle'),'assistant')
-        if (this.tab !== 'chains') {
-          Text('我的链').fontSize(18).fontWeight(FontWeight.Bold).fontColor(C.ink).width('100%').margin({top: 14})
-          if (this.error) {
-            Text(this.error.includes('重试') ? this.error : this.error + ' · 重试').fontColor(C.danger).padding(12).onClick(() => this.refresh())
-          } else if (!this.busy && !this.chains.length) {
-            this.link('创建第一条链',$r('app.media.nav_plus'),'newChain')
+      Column() {
+        Text('快捷入口').fontSize(18).fontWeight(FontWeight.Bold).fontColor(C.ink).width('100%').height(56)
+        Column() {
+          if (this.tab !== 'feed') {
+            this.link('记一条时刻',$r('sys.symbol.square_and_pencil'),'compose')
+            this.separator(47)
           }
-          ForEach(this.chains,(c: Shortcut) => {
-            Row({space: 12}) {
-              if (c.avatarUrl) {
-                Image(c.avatarUrl).width(40).height(40).borderRadius(14).objectFit(ImageFit.Cover)
-              } else {
-                Text(c.icon || Array.from(c.name)[0]).fontSize(20).fontColor(C.ink).width(40).height(40)
-                  .textAlign(TextAlign.Center).borderRadius(14).backgroundColor(C.date)
-              }
-              Text(c.name).fontColor(C.ink).fontSize(16).layoutWeight(1).maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
-              Text(c.memberCount + ' 人').fontColor(C.muted).fontSize(13)
-            }.height(54).width('100%').onClick(() => Nav.open('chain',c.id))
-          },(c: Shortcut) => [c.id,c.name,c.icon,c.avatarUrl,c.memberCount].join('|'))
-        } else {
-          this.link('搜索时刻',$r('app.media.nav_search'),'search')
-          this.link('接受邀请',$r('app.media.nav_link_2'),'invite')
+          this.link('那年今日',$r('sys.symbol.calendar'),'memories')
+          this.separator(47)
+          this.link('问问时刻',$r('sys.symbol.wand_and_stars'),'assistant')
+          this.separator(47)
+          this.link('搜索时刻',$r('sys.symbol.magnifyingglass'),'search')
+          if (this.tab === 'chains') {
+            this.separator(47)
+            this.link('接受邀请',$r('sys.symbol.link'),'invite')
+          }
+        }.width('100%').backgroundColor(C.surface).borderRadius(16).clip(true)
+        if (this.tab !== 'chains') {
+          Row() {
+            Text('我的链').fontSize(18).fontWeight(FontWeight.Bold).fontColor(C.ink).layoutWeight(1)
+            Button('全部').fontSize(14).padding({left: 12,right: 4}).height(44).backgroundColor(Color.Transparent)
+              .fontColor(C.accent).onClick(() => Nav.home('chains'))
+          }.height(52).width('100%').margin({top: 10})
+          Column() {
+            if (this.error) {
+              Text(this.error.includes('重试') ? this.error : this.error + ' · 重试').fontColor(C.danger)
+                .fontSize(14).padding(16).onClick(() => this.refresh())
+            } else if (this.busy && !this.chains.length) {
+              LoadingProgress().color(C.muted).width(24).height(24).margin(16)
+            } else if (!this.chains.length) {
+              this.link('创建第一条链',$r('sys.symbol.plus'),'newChain')
+            }
+            ForEach(this.chains,(c: Shortcut,i: number) => {
+              if (i > 0) { this.separator(60) }
+              Row({space: 12}) {
+                ChainMark({ chainId: c.id, color: c.color || '', icon: c.icon || '', avatarUrl: c.avatarUrl || '', diameter: 32 })
+                Text(c.name).fontColor(C.ink).fontSize(15).layoutWeight(1).maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
+                Text(c.memberCount + ' 人').fontColor(C.muted).fontSize(13)
+                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+              }.constraintSize({minHeight: 56}).padding({left: 16,right: 16,top: 8,bottom: 8}).width('100%')
+                .accessibilityGroup(true).onClick(() => Nav.open('chain',c.id))
+            },(c: Shortcut,i: number) => [i,c.id,c.name,c.icon,c.color,c.avatarUrl,c.memberCount].join('|'))
+          }.width('100%').backgroundColor(C.surface).borderRadius(16).clip(true)
         }
-      }.padding(22).width('100%').constraintSize({maxWidth: 500})
+      }.padding({left: 16,right: 16,bottom: 24}).width('100%').constraintSize({maxWidth: 480})
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor(C.bg)
   }
 }

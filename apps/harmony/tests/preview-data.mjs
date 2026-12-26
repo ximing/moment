@@ -38,11 +38,16 @@ export function seed(root,screen) {
     }
     writeFileSync(path,text)
   }
-  const route = {feed:'',device:'',tabs:'',discard:"Nav.open('compose','chain0')",citation:"Nav.open('assistant')",update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
+  const route = {feed:'',empty:'',register:'this.registering = true',loginFold:'this.crease = new Crease(340,22,720)',device:'',tabs:'',discard:"Nav.open('compose','chain0')",citation:"Nav.open('assistant')",update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
     related:"Nav.open('moment','item0'); Nav.open('compose','chain0')",hover:"Nav.open('moment','item0')",assistant:"Nav.open('assistant')",settings:"Nav.home('chains'); Nav.open('settings','chain0','profile')",chains:"Nav.home('chains')", detail:"Nav.open('moment','item0')", fold:"Nav.open('moment','item0')",
     compose:"Nav.open('compose','chain0')", resize:"Nav.open('compose','chain0')", me:"Nav.home('me')", notifications:"Nav.home('notifications')"}[screen]
   assert.notEqual(route,undefined)
   const mock = Object.fromEntries(Object.entries(fixtures).map(([key,val]) => [key,JSON.stringify(val)]))
+  if (screen === 'empty') {
+    mock['/api/feed'] = JSON.stringify({moments:[],nextCursor:null})
+    mock['/api/chains'] = '[]'
+    mock['/api/memories/today'] = JSON.stringify({years:[]})
+  }
   if (screen === 'discard') {
     edits('compose/Compose.ets',[["const choice = await this.choose('还没完成编辑', '草稿仅保存在本机，退出账号时清除。', '保留草稿', '放弃')",'const choice: number = 2']])
     // Cancel once, then confirm. A third prompt would trap the edited location.
@@ -83,7 +88,7 @@ export function seed(root,screen) {
   edits('core/Core.ets',[
     ['export const api: Session = new Session(new SecureStore(),send,',`
 class DemoVault {
-  read(): string { return '${JSON.stringify(auth)}' }
+  read(): string { return '${['register','loginFold'].includes(screen) ? '' : JSON.stringify(auth)}' }
   write(secret: string): void {}
   clear(): void {}
 }

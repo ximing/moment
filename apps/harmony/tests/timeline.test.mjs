@@ -335,10 +335,13 @@ test('the anniversary badge drops removed chains without keeping their moments o
   assert.equal(memory.label('2026-12-26'), '')
 })
 
-test('short tabletop panes and narrow feeds keep the write action clear of the cards', () => {
+test('feed keeps the write action clear of cards at every width and in short tabletop panes', () => {
   assert.equal(headerCompose('feed',280,620), true)
   assert.equal(headerCompose('feed',420,335), true)
   assert.equal(headerCompose('chain',420,335), true)
   assert.equal(headerCompose('chain',280,620), false)
-  assert.equal(headerCompose('feed',720,840), false)
+  assert.equal(headerCompose('feed',360,780), true)
+  assert.equal(headerCompose('feed',720,840), true)
+  assert.equal(headerCompose('feed',540,900), true)
+  assert.equal(headerCompose('search',360,780), false)
 })

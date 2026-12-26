@@ -10,6 +10,7 @@ export struct MemoriesPage {
   @State groups: MemoryGroup[] = []
   @State loading: boolean = true
   @State error: string = ''
+  @State inset: number = 16
   private date: string = ''
   private gen: number = 0
 
@@ -53,8 +54,10 @@ export struct MemoriesPage {
         List({ space: 12 }) {
           ForEach(this.groups, (group: MemoryGroup) => {
             ListItem() {
-              Text(group.year + ' 年 · ' + group.moments.length + ' 条').fontSize(18).fontWeight(FontWeight.Medium)
-                .fontColor(C.focus).padding({ top: 12 })
+              Row({ space: 8 }) {
+                Text(group.year + ' 年').fontSize(18).fontWeight(FontWeight.Medium).fontColor(C.ink)
+                Text(group.moments.length + ' 条时刻').fontSize(13).fontColor(C.muted)
+              }.width('100%').padding({ top: 8 })
             }
             ForEach(group.moments, (item: Moment) => {
               ListItem() {
@@ -62,9 +65,10 @@ export struct MemoriesPage {
               }
             }, (item: Moment) => item.id)
           }, (group: MemoryGroup) => String(group.year))
-        }.layoutWeight(1).width('100%').padding({ left: 12, right: 12 }).contentEndOffset(24)
+        }.layoutWeight(1).width('100%').padding({ left: this.inset, right: this.inset }).contentEndOffset(24)
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
+      .onAreaChange((_old: Area, area: Area) => { this.inset = Number(area.width) < 330 ? 12 : 16 })
   }
 }
 
@@ -82,6 +86,7 @@ export struct RecapPage {
   @State highlights: Moment[] = []
   @State highlightVersion: number = 0
   @State error: string = ''
+  @State inset: number = 16
   private gen: number = 0
 
   aboutToDisappear(): void {
@@ -135,16 +140,17 @@ export struct RecapPage {
             Column({ space: 8 }) {
               ForEach(this.recap.content.split('\n'), (line: string) => {
                 if (line.trim()) {
-                  Text(markdownLine(line)).fontSize(line.startsWith('#') ? 18 : 16).fontColor(C.ink).lineHeight(26)
-                    .fontWeight(line.startsWith('#') ? FontWeight.Bold : FontWeight.Normal)
+                  Text(markdownLine(line)).fontSize(line.startsWith('#') ? 18 : 16).fontColor(C.ink).lineHeight(25)
+                    .fontWeight(line.startsWith('#') ? FontWeight.Medium : FontWeight.Normal)
                     .copyOption(CopyOptions.LocalDevice)
                 }
               }, (line: string, i: number) => i + ':' + line)
-            }.width('100%').alignItems(HorizontalAlign.Start).padding(18).backgroundColor(C.surface).borderRadius(18)
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(this.inset).backgroundColor(C.surface).borderRadius(16)
+              .border({ width: 1, color: C.line })
           }
           if (this.highlights.length > 0) {
             ListItem() {
-              Text('高光时刻').fontSize(18).fontColor(C.focus).fontWeight(FontWeight.Medium)
+              Text('高光时刻').fontSize(17).fontColor(C.ink).fontWeight(FontWeight.Medium).padding({ top: 8 })
             }
             ForEach(this.highlights, (post: Moment) => {
               ListItem() {
@@ -152,10 +158,11 @@ export struct RecapPage {
               }
             }, (post: Moment) => post.id + ':' + this.highlightVersion)
           }
-        }.layoutWeight(1).width('100%').padding({ left: 12, right: 12 }).contentEndOffset(24)
+        }.layoutWeight(1).width('100%').padding({ left: this.inset, right: this.inset }).contentEndOffset(24)
       } else {
         LoadingProgress().width(32).height(32).color(C.action)
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
+      .onAreaChange((_old: Area, area: Area) => { this.inset = Number(area.width) < 330 ? 12 : 16 })
   }
 }

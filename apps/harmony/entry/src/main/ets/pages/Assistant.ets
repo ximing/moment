@@ -222,17 +222,23 @@ export struct Assistant {
             .onClick(() => Nav.openRelated('moment',r.id))
         })
       } else {
-        Text(m.content).fontSize(16).lineHeight(24).fontColor(C.selectFg).copyOption(CopyOptions.InApp)
+        Text(m.content).fontSize(16).lineHeight(24).fontColor(C.ink).copyOption(CopyOptions.InApp)
       }
-    }.padding(14).backgroundColor(m.role === 'assistant' ? C.surface : C.select)
-      .alignItems(HorizontalAlign.Start).constraintSize({maxWidth: '94%'}).borderRadius(18)
+    }.padding({left: 14,right: 14,top: 11,bottom: 11}).backgroundColor(m.role === 'assistant' ? C.surface : C.wash)
+      .width(m.role === 'assistant' && m.moments.length ? '92%' : 'auto')
+      .alignItems(HorizontalAlign.Start).constraintSize({maxWidth: '92%'}).borderRadius(16)
       .alignSelf(m.role === 'assistant' ? ItemAlign.Start : ItemAlign.End)
   }
 
   @Builder
   suggestion(label: string) {
-    Text(label + '  ↗').padding(14).fontColor(C.tag).fontSize(15).backgroundColor(C.surface).borderRadius(14)
-      .enabled(!this.busy).onClick(() => { this.send(label) })
+    Row({space: 12}) {
+      SymbolGlyph($r('sys.symbol.message')).fontSize(17).fontColor([C.muted])
+      Text(label).layoutWeight(1).fontSize(15).fontColor(C.ink)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+    }.padding({left: 16,right: 16,top: 10,bottom: 10}).constraintSize({minHeight: 52,maxWidth: 360})
+      .width('100%').backgroundColor(C.surface).borderRadius(14)
+      .accessibilityGroup(true).enabled(!this.busy).onClick(() => { this.send(label) })
   }
 
   private title(): string {
@@ -243,7 +249,7 @@ export struct Assistant {
 
   build() {
     Column({space: 8}) {
-      Header({title: this.title(),showAssistant: false,secondary: this.busy || this.history || !this.selected ? '' : '新对话',
+      Header({title: this.title(),close: true,showAssistant: false,secondary: this.busy || this.history || !this.selected ? '' : '新对话',
         onSecondary: () => { this.select('') },action: this.history ? '返回对话' : '历史',onAction: () => {
           this.history = !this.history
           if (this.history) this.load()
@@ -251,7 +257,7 @@ export struct Assistant {
         }})
       if (this.problem) { Text(this.problem).fontColor(C.danger).fontSize(14).padding(8) }
       if (this.history) {
-        Button('＋ 新对话').enabled(!this.busy).height(44).fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.select(''))
+        Button('新对话').enabled(!this.busy).fontSize(15).height(44).fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.select(''))
         List({space: 6}) {
           if (!this.threads.length && !this.problem) {
             ListItem() {
@@ -276,7 +282,11 @@ export struct Assistant {
             if (this.loading && this.selected && !this.messages.length) {
               LoadingProgress().width(32).height(32).color(C.action)
             } else if (!this.messages.length) {
-              Text('想找哪段回忆？').fontSize(21).fontColor(C.ink).fontWeight(FontWeight.Bold).margin({top: 28,bottom: 12})
+              Row() {
+                SymbolGlyph($r('sys.symbol.wand_and_stars')).fontSize(26).fontColor([C.accent])
+              }.width(52).height(52).justifyContent(FlexAlign.Center).borderRadius(18).backgroundColor(C.wash)
+                .margin({top: 24})
+              Text('想找哪段回忆？').fontSize(19).fontColor(C.ink).fontWeight(FontWeight.Bold).margin({bottom: 12})
               if (this.extra) { this.suggestion('和这条时刻相关的还有哪些') }
               else if (this.routeId) {
                 this.suggestion('这条链最近在记什么')
@@ -290,14 +300,18 @@ export struct Assistant {
               if (message.content || message.moments.length) { this.bubble(message) }
             })
             if (this.phase) { Text(this.phase).fontSize(14).fontColor(C.muted) }
-          }.width('100%').padding(14)
+          }.width('100%').constraintSize({maxWidth: 620}).padding(16)
         }.width('100%').align(Alignment.Top).layoutWeight(1)
         Row({space: 8}) {
           TextArea({text: this.draft,placeholder: this.unavailable ? '助手还没接上' : '问问家里的事'}).layoutWeight(1).fontColor(C.ink)
             .backgroundColor(C.surface).placeholderColor(C.muted).maxLength(2000).maxLines(5)
+            .fontSize(15).borderRadius(18).padding({left: 14,right: 14,top: 12,bottom: 12})
             .constraintSize({minHeight: 48,maxHeight: 144}).onChange((value: string) => { this.draft = value })
-          Button(this.busy ? '停止' : '发送').height(46).backgroundColor(this.busy ? C.danger : C.action)
-            .fontColor(C.actionFg).enabled(this.busy || !!this.draft.trim()).onClick(() => {
+          Button({type: ButtonType.Circle}) {
+            SymbolGlyph(this.busy ? $r('sys.symbol.xmark') : $r('sys.symbol.arrow_up'))
+              .fontSize(20).fontColor([this.busy || this.draft.trim() ? C.actionFg : C.muted])
+          }.width(44).height(44).backgroundColor(this.busy ? C.danger : this.draft.trim() ? C.action : C.quiet)
+            .accessibilityText(this.busy ? '停止' : '发送').enabled(this.busy || !!this.draft.trim()).onClick(() => {
               if (this.busy) this.turn?.cancel()
               else this.send()
             })

@@ -3,6 +3,7 @@ import { bundleManager, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { updateManager } from '@kit.StoreKit'
 import { api, C, confirmAction, context, errorText, Header, Nav, toast } from '../core/Core'
+import { Layout } from '../core/Model'
 import { Profile } from '../core/Session'
 import { pickImage } from '../compose/Upload'
 import { cards } from '../widget/Widget'
@@ -57,20 +58,31 @@ struct Field {
   @Link value: string
   @Prop password: boolean = false
   @Prop mail: boolean = false
+  @State focused: boolean = false
+
   build() {
     Column({space: 7}) {
-      Text(this.label).fontSize(14).fontColor(C.muted).width('100%')
-      TextInput({ text: this.value }).height(50).fontColor(C.ink).fontSize(17)
-        .type(this.password ? InputType.Password : this.mail ? InputType.Email : InputType.Normal)
-        .backgroundColor(C.fieldBg).borderRadius(14).caretColor(C.action)
-        .border({width: 1,color: C.line}).maxLength(this.password ? 72 : this.mail ? 255 : 50)
-        .onChange((v: string) => { this.value = v })
+      Text(this.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor(C.ink).width('100%')
+      Row({space: 9}) {
+        SymbolGlyph(this.password ? $r('sys.symbol.lock') : this.mail ? $r('sys.symbol.envelope') : $r('sys.symbol.person'))
+          .fontSize(18).fontColor([this.focused ? C.accent : C.muted])
+        TextInput({ text: this.value, placeholder: this.mail ? '请输入邮箱地址' :
+          this.password ? '请输入密码' : '请输入昵称' }).height(44).layoutWeight(1)
+          .fontColor(C.ink).fontSize(15).placeholderColor(C.muted)
+          .type(this.password ? InputType.Password : this.mail ? InputType.Email : InputType.Normal)
+          .backgroundColor(Color.Transparent).padding({left: 0,right: 12}).caretColor(C.action)
+          .maxLength(this.password ? 72 : this.mail ? 255 : 50).accessibilityText(this.label)
+          .onFocus(() => { this.focused = true }).onBlur(() => { this.focused = false })
+          .onChange((v: string) => { this.value = v })
+      }.width('100%').height(46).padding({left: 14}).borderRadius(14).backgroundColor(C.fieldBg)
+        .border({width: 1,color: this.focused ? C.action : Color.Transparent})
     }.width('100%')
   }
 }
 
 @Component
 export struct Login {
+  @Prop layout: Layout = new Layout(360,false)
   @State email: string = ''
   @State nickname: string = ''
   @State password: string = ''
@@ -97,32 +109,70 @@ export struct Login {
     finally { this.busy = false }
   }
 
+  @Builder
+  brand(tall: boolean) {
+    Stack({alignContent: Alignment.TopStart}) {
+      Image(tall ? $r('app.media.cover_lake') : $r('app.media.landscape'))
+        .width('100%').height('100%').objectFit(ImageFit.Cover)
+      Column({space: 4}) {
+        Text('时刻').fontColor(C.ink).fontSize(tall ? 32 : 25).letterSpacing(2).fontWeight(FontWeight.Bold)
+        Text('MOMENT').fontColor(C.accent).fontSize(tall ? 12 : 10).letterSpacing(tall ? 3 : 2)
+          .fontWeight(FontWeight.Medium)
+      }.alignItems(HorizontalAlign.Start).margin({left: tall ? 32 : 20,top: tall ? 36 : 21})
+    }.width('100%').height('100%').backgroundColor(C.wash)
+  }
+
+  @Builder
+  form() {
+    Column({space: 16}) {
+      Text(this.registering ? '注册时刻' : '欢迎回来').fontSize(23).fontWeight(FontWeight.Bold)
+        .fontColor(C.ink).width('100%').margin({bottom: 4})
+      if (this.composeRequest || this.incoming) {
+        Text(this.composeRequest ? '登录后确认导入，内容不会自动发布' : '登录后继续打开链接')
+          .fontSize(13).fontColor(C.accent).width('100%')
+      }
+      if (this.registering) { Field({label: '昵称',value: $nickname}) }
+      Field({label: '邮箱',value: $email,mail: true})
+      Field({label: this.registering ? '密码（8–72 位）' : '密码',value: $password,password: true})
+      if (this.problem) { Text(this.problem).fontSize(13).fontColor(C.danger).width('100%') }
+      Column({space: 4}) {
+        Button(this.busy ? '请稍候…' : this.registering ? '注册' : '登录')
+          .width('100%').height(46).fontSize(16).fontWeight(FontWeight.Medium)
+          .backgroundColor(C.action).fontColor(C.actionFg).onClick(() => this.submit())
+        Button(this.registering ? '已有账号？登录' : '没有账号？注册').fontSize(14).height(44)
+          .backgroundColor(Color.Transparent).fontColor(C.accent)
+          .onClick(() => { this.registering = !this.registering })
+      }.margin({top: 6})
+    }.width('100%').constraintSize({maxWidth: 336}).enabled(!this.busy)
+  }
+
   build() {
-    Scroll() {
-      Column({space: 18}) {
-        Image($r('app.media.logo')).width(74).height(74).borderRadius(20)
-        Text(this.registering ? '注册时刻' : '时刻').fontSize(32).fontWeight(FontWeight.Bold).fontColor(C.ink)
-        if (this.composeRequest) {
-          Text('登录后确认导入，内容不会自动发布').fontSize(14).fontColor(C.tag)
-        } else if (this.incoming) {
-          Text('登录后继续打开链接').fontSize(14).fontColor(C.tag)
-        }
-        Column({space: 18}) {
-          if (this.registering) { Field({label: '昵称',value: $nickname}) }
-          Field({label: '邮箱',value: $email,mail: true})
-          Field({label: this.registering ? '密码（8–72 位）' : '密码',value: $password,password: true})
-          if (this.problem) { Text(this.problem).fontSize(14).fontColor(C.danger).width('100%') }
-          Button(this.busy ? '请稍候…' : this.registering ? '注册' : '登录')
-            .width('100%').height(50).backgroundColor(C.action).fontColor(C.actionFg)
-            .margin({top: 6}).onClick(() => this.submit())
-        }.padding(22).width('100%').borderRadius(26).backgroundColor(C.surface)
-        Button(this.registering ? '已有账号？登录' : '没有账号？注册').fontSize(15).height(44)
-          .backgroundColor(Color.Transparent).fontColor(C.tag).onClick(() => {
-            this.registering = !this.registering
-          })
-      }.width('100%').constraintSize({maxWidth: 464}).padding({left: 18,right: 18,top: 32,bottom: 20})
-        .enabled(!this.busy)
-    }.height('100%').width('100%').backgroundColor(C.bg).scrollBar(BarState.Off)
+    if (this.layout.upper > 0) {
+      Column() {
+        Stack() { this.brand(false) }.height(this.layout.upper).width('100%')
+        Scroll() {
+          Column() { this.form() }.width('100%').padding(20)
+        }.layoutWeight(1).width('100%').margin({top: this.layout.gap})
+      }.width('100%').height('100%').backgroundColor(C.surface)
+    } else if (this.layout.gap > 1 || this.layout.left + this.layout.right + this.layout.rail >= 760) {
+      Row() {
+        Stack() { this.brand(true) }.height('100%')
+          .width(this.layout.gap > 1 ? this.layout.left + this.layout.rail : '44%')
+        Scroll() {
+          Column() { this.form() }.width('100%').padding({left: 24,right: 24,top: 28,bottom: 16})
+        }.height('100%').layoutWeight(1).margin({left: this.layout.gap > 1 ? this.layout.gap : 0})
+          .scrollBar(BarState.Off)
+      }.width(this.layout.gap > 1 ? '100%' : '90%').height('90%')
+        .constraintSize({maxWidth: this.layout.gap > 1 ? '100%' : 880,maxHeight: 546})
+        .backgroundColor(C.surface).borderRadius(this.layout.gap > 1 ? 0 : 24).clip(true)
+    } else {
+      Scroll() {
+        Column({space: 26}) {
+          Stack() { this.brand(false) }.width('100%').aspectRatio(2.45).borderRadius(18).clip(true)
+          this.form()
+        }.width('100%').constraintSize({maxWidth: 384}).padding({left: 24,right: 24,top: 24,bottom: 12})
+      }.height('100%').width('100%').backgroundColor(C.surface).scrollBar(BarState.Off)
+    }
   }
 }
 
@@ -220,18 +270,34 @@ export struct Account {
       Image(this.user.avatarUrl).objectFit(ImageFit.Cover).width(size).height(size).borderRadius(size/2)
     } else {
       Text(Array.from(this.user.nickname)[0] || '我').fontSize(size * 0.4).fontWeight(FontWeight.Bold)
-        .fontColor(C.selectFg).backgroundColor(C.select).textAlign(TextAlign.Center)
+        .fontColor(C.accent).backgroundColor(C.wash).textAlign(TextAlign.Center)
         .width(size).height(size).borderRadius(size/2)
     }
   }
 
   @Builder
-  setting(label: string, note: () => string, action: () => void) {
-    Row({space: 8}) {
-      Text(label).fontColor(C.ink).fontSize(16).layoutWeight(1)
-      Text(note()).fontColor(C.muted).fontSize(14)
-      Image($r('app.media.nav_chevron_left')).rotate({angle: 180}).height(18).width(18)
-    }.padding({left: 16,right: 14}).height(56).width('100%').onClick(action)
+  setting(icon: Resource, label: string, note: string, action: () => void) {
+    Row({space: 10}) {
+      SymbolGlyph(icon).fontSize(19).fontColor([C.muted])
+      Text(label).fontColor(C.ink).fontSize(15).layoutWeight(1)
+      if (this.page === 'theme') {
+        if (note) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontWeight(FontWeight.Medium).fontColor([C.accent])
+        }
+      } else {
+        if (note) {
+          Text(note).fontColor(C.muted).fontSize(13).constraintSize({maxWidth: '42%'})
+            .maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
+        }
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([C.subtle])
+      }
+    }.padding({left: 16,right: 14,top: 8,bottom: 8}).constraintSize({minHeight: 52}).width('100%')
+      .accessibilityGroup(true).accessibilityText(label + ' ' + note).onClick(action)
+  }
+
+  @Builder
+  rule() {
+    Row() { Divider().strokeWidth(0.5).color(C.line) }.padding({left: 45,right: 16}).width('100%')
   }
 
   build() {
@@ -239,37 +305,50 @@ export struct Account {
       Header({title: this.page === 'me' ? '我' : this.page === 'profile' ? '资料' : this.page === 'theme' ? '主题' : '修改密码',
         back: this.page !== 'me'})
       Scroll() {
-        Column({space: 18}) {
+        Column({space: this.page === 'me' ? 12 : 18}) {
           if (this.page === 'me') {
-            Row({space: 16}) {
-              this.avatar(66)
+            Row({space: 14}) {
+              this.avatar(52)
               Column({space: 5}) {
-                Text(this.user.nickname).fontSize(22).fontWeight(FontWeight.Bold).fontColor(C.ink).maxLines(2)
-                Text(this.user.email).fontSize(14).fontColor(C.muted)
+                Text(this.user.nickname).fontSize(19).fontWeight(FontWeight.Bold).fontColor(C.ink)
+                  .maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
+                Text(this.user.email).fontSize(13).fontColor(C.muted).maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            }.padding(10).width('100%').onClick(() => Nav.open('profile'))
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([C.subtle])
+            }.width('100%').padding(16).borderRadius(16).backgroundColor(C.surface)
+              .accessibilityGroup(true).accessibilityText('编辑资料，' + this.user.nickname)
+              .onClick(() => Nav.open('profile'))
+            if (this.draftAvailable) {
+              Column() {
+                this.setting($r('sys.symbol.notepad'),'本机草稿','继续编辑',() => openDraft())
+              }.width('100%').borderRadius(16).backgroundColor(C.surface)
+            }
             Column() {
-              if (this.draftAvailable) { this.setting('本机草稿',() => '继续编辑',() => openDraft()) }
-              this.setting('资料',() => '',() => Nav.open('profile'))
-              this.setting('主题',() => modes[this.mode],() => Nav.open('theme'))
-              this.setting('修改密码',() => '',() => Nav.open('password'))
-              this.setting('检查更新',() => this.updateLabel(),() => { checkUpdate(true) })
-            }.width('100%').borderRadius(18).backgroundColor(C.surface)
+              this.setting($r('sys.symbol.circle_lefthalf_inset_filled'),'主题',modes[this.mode],() => Nav.open('theme'))
+              this.rule()
+              this.setting($r('sys.symbol.lock'),'修改密码','',() => Nav.open('password'))
+              this.rule()
+              this.setting($r('sys.symbol.arrow_down_circle'),'检查更新',this.updateLabel(),() => { checkUpdate(true) })
+            }.width('100%').borderRadius(16).backgroundColor(C.surface)
             Column() {
-              this.setting('桌面卡片正文',() => this.previews ? '显示' : '隐藏',() => { this.togglePreview() })
+              this.setting($r('sys.symbol.rectangle_grid_2x1'),'桌面卡片正文',this.previews ? '显示' : '隐藏',() => { this.togglePreview() })
+              this.rule()
               PushSetting()
-            }.width('100%').borderRadius(18).backgroundColor(C.surface)
-            Button('退出登录').height(48).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.signOut())
+            }.width('100%').borderRadius(16).backgroundColor(C.surface)
+            Button('退出登录').height(48).width('100%').fontSize(15).borderRadius(16)
+              .backgroundColor(C.surface).fontColor(C.danger).onClick(() => this.signOut())
           } else if (this.page === 'theme') {
             Column() {
               ForEach(modes,(name: string,i: number) => {
-                this.setting(name,() => this.mode === i ? '已选择' : '',() => theme(i))
+                if (i > 0) { this.rule() }
+                this.setting(i === 0 ? $r('sys.symbol.circle_lefthalf_inset_filled') :
+                  i === 1 ? $r('sys.symbol.sun_max') : $r('sys.symbol.moon'),name,this.mode === i ? '已选择' : '',() => theme(i))
               })
-            }.backgroundColor(C.surface).borderRadius(18)
+            }.width('100%').backgroundColor(C.surface).borderRadius(16)
           } else if (this.page === 'profile') {
             Column() {
-              Stack() { this.avatar(90) }.accessibilityText('更换头像').onClick(() => this.save('pick'))
-              Button('更换头像').height(44).backgroundColor(Color.Transparent).fontColor(C.tag).onClick(() => this.save('pick'))
+              Stack() { this.avatar(74) }.accessibilityText('更换头像').onClick(() => this.save('pick'))
+              Button('更换头像').height(44).backgroundColor(Color.Transparent).fontColor(C.accent).onClick(() => this.save('pick'))
               if (this.user.avatarUrl) {
                 Button('去掉头像').height(44).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.save('clear'))
               }
@@ -279,17 +358,17 @@ export struct Account {
                 .backgroundColor(C.dangerSoft).borderRadius(12)
             }
             Field({ label: '昵称', value: $nickname })
-            Button(this.busy ? '保存中…' : '保存昵称').width('100%').height(48).backgroundColor(C.action)
+            Button(this.busy ? '保存中…' : '保存昵称').width('100%').height(46).fontSize(16).backgroundColor(C.action)
               .fontColor(C.actionFg).onClick(() => this.save('nickname'))
           } else {
             Field({ label: '旧密码', value: $old, password: true })
             Field({ label: '新密码（8–72 位）', value: $next, password: true })
             Field({ label: '确认新密码', value: $again, password: true })
             Text('修改后所有设备都需要重新登录。').fontSize(14).fontColor(C.muted)
-            Button(this.busy ? '保存中…' : '修改密码').width('100%').height(48).backgroundColor(C.action)
+            Button(this.busy ? '保存中…' : '修改密码').width('100%').height(46).fontSize(16).backgroundColor(C.action)
               .fontColor(C.actionFg).onClick(() => this.password())
           }
-        }.padding(16).width('100%').constraintSize({maxWidth: 570}).enabled(!this.busy)
+        }.padding({left: 16,right: 16,top: this.page === 'me' ? 4 : 16,bottom: 18}).width('100%').constraintSize({maxWidth: 520}).enabled(!this.busy)
       }.align(Alignment.Top).width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }

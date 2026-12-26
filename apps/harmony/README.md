@@ -8,6 +8,16 @@
 
 [竖向折痕](screens/fold.jpg) · [悬停上下布局](screens/hover.jpg) · [平板深色详情](screens/tablet.jpg) · [助手](screens/assistant.jpg) · [回答中的时刻引用](screens/citation.jpg) · [时光链](screens/chain.jpg)。截图来自 DevEco Previewer，数据仅存在于临时工程。
 
+## 鸿蒙界面
+
+时刻用 RN 版核对功能，界面独立设计。常用图标使用鸿蒙 `SymbolGlyph`，导航根据窗口在底部页签和侧栏之间切换。共享[标题栏](entry/src/main/ets/core/Core.ets)按[华为标题栏设计指南](https://developer.huawei.com/consumer/cn/doc/design-guides/titlebar-0000001929628982/)使用 56 vp 单行布局。时刻流顶栏的发布按钮可见直径 34 vp，点击区域 44 vp。
+
+- 时刻流按所在栏宽度选择筛选方式。小于 480 vp 时将链名收进系统菜单，宽栏允许直接点选。内容区常用 16 vp 外边距，窄栏收至 12 vp。卡片间距 12 vp，正文 16 fp、行高 25 vp。
+- 登录页在窄屏使用横向插画，宽屏并排显示插画和表单。折叠屏有可用折痕信息时将两部分排在折痕两侧。登录表单最宽 336 vp，键盘弹出时可滚动。
+- 在 [appearance.mjs](scripts/appearance.mjs) 维护日夜配色，[illustrations.mjs](scripts/illustrations.mjs) 生成两种构图的湖景。执行 `node scripts/resources.mjs` 后运行 `node --test tests/appearance.test.mjs`，检查资源是否同步，以及正文、提示、选中状态与按钮文字的对比度。
+
+[平板登录](screens/login.jpg) · [深色登录](screens/login-dark.jpg) · [折叠屏登录](screens/login-fold.jpg) · [注册](screens/register.jpg) · [新账号](screens/empty.jpg) · [大屏首页](screens/home.jpg) · [手机编辑](screens/compose.jpg) · [链设置](screens/settings.jpg) · [通知](screens/notifications.jpg) · [我的资料与偏好](screens/me.jpg)
+
 ## 窗口与状态
 
 [页面栈](entry/src/main/ets/pages/Index.ets)以稳定的页面标识保留当前列表、详情和编辑实例。切换底部或侧栏的一级页面后，已访问的页面保留筛选、排序和浏览位置。退出账号会清空这些页面。窗口变化仅更新[各栏的可用尺寸](entry/src/main/ets/core/Model.ts)。从列表进入详情和编辑，再收起手机，返回顺序仍为编辑、详情、列表。窗口重排时继续使用同一编辑器。系统结束进程后，可以从时刻流或「我」恢复本机已保存的草稿。
@@ -36,7 +46,7 @@
 | [通知](entry/src/main/ets/pages/Inbox.ets) | 前台每 30 秒轮询，未读数、分页、单条和全部已读、目标跳转。可在「我」中选择启用 [Push Kit 系统通知](PUSH.md)，站内消息仍独立工作 |
 | [问问时刻](entry/src/main/ets/pages/Assistant.ets) | 上下文提问、历史记录、新对话、删除、流式回答、停止、引用和导航。引用卡显示作者和记录当地时间。发送推荐问题时保留输入框里未发送的文字。重新打开会刷新所选对话，正在生成的回答会继续。邀请页面不提供入口 |
 
-[会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。登录凭据只交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。图标与配色取自 RN 和 `packages/icons`。共享资源变更后运行 `node scripts/resources.mjs`，同步图标、历史表情映射、颜色与 Markdown 解析器。
+[会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。登录凭据只交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。应用标志、历史表情和模板图标沿用共享资源。共享资源变更后运行 `node scripts/resources.mjs`，同步标志、历史表情映射、模板图标和 Markdown 解析器。
 
 ### 编辑时的数据保护
 
@@ -78,7 +88,11 @@ BUILD_MODE=release node scripts/check-hap.mjs
 ```bash
 node --test tests/*.test.mjs tests/contracts.mjs
 bash scripts/build.sh
-node scripts/preview.mjs app /tmp/moment-login.jpg 360x780
+node scripts/preview.mjs app /tmp/moment-login.jpg 360x780 1120x760
+DARK=1 node scripts/preview.mjs app /tmp/moment-night.jpg 840x700
+node scripts/preview.mjs loginFold /tmp/moment-login-fold.jpg 720x800
+node scripts/preview.mjs register /tmp/moment-register.jpg 320x640
+node scripts/preview.mjs empty /tmp/moment-empty.jpg 360x780
 node scripts/preview.mjs feed /tmp/moment-feed.jpg 320x680 360x780 720x800
 node scripts/preview.mjs fold /tmp/moment-fold.jpg 720x800
 node scripts/preview.mjs hover /tmp/moment-hover.jpg 420x800
@@ -119,6 +133,8 @@ DARK=1 node scripts/preview.mjs detail /tmp/moment-tablet.jpg 1280x800
 - 打开指定时刻并输入未发布文字，在外屏、内屏、分屏、旋转和悬停间切换。检查键盘、输入焦点、折痕、播放暂停、返回顺序和未发布文字。
 
 ### 2026-12-26 验收记录
+
+- 界面调整后在 MatePad 上保留数据覆盖安装，核对登录页分栏、注册入口和系统返回。登录后的界面使用 Previewer 离线样例检查，涵盖 280–1280 vp、深浅配色、折痕和悬停。连续切换 360、840、600、360 vp 时，编辑中的文字和本机草稿提示均保留。
 
 - MatePad（API 24）使用独立离线测试包，验证了双栏、卡片入口路由、拒绝定位后继续编辑、强制结束进程后的草稿恢复、取消、保留和放弃。通过系统分享面板向时刻导入示例文字，编辑器保留了原文。同机模拟接续已验证导出、接收确认与正文恢复。
 - 清理示例草稿后，用正常签名 Debug 包覆盖安装，确认登录页、空邮箱提示、注册页和系统返回。签名 Profile 仅绑定本次测试的 MatePad。

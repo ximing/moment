@@ -135,7 +135,7 @@ export function compactPane(width: number, height: number): boolean {
 }
 
 export function headerCompose(mode: string, width: number, height: number): boolean {
-  return mode === 'feed' ? compactPane(width, height) : mode === 'chain' && height < 420 && width >= 320
+  return mode === 'feed' || (mode === 'chain' && height < 420 && width >= 320)
 }
 
 export function mediaColumns(count: number, width: number): number {

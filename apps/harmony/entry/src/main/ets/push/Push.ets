@@ -242,12 +242,13 @@ export struct PushSetting {
 
   build() {
     Column({ space: 4 }) {
-      Row({ space: 8 }) {
-        Text('系统通知').fontSize(16).fontColor(C.ink).layoutWeight(1)
-          .maxLines(2).minFontSize(13).maxFontSize(16)
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.bell')).fontSize(19).fontColor([C.muted])
+        Text('系统通知').fontSize(15).fontColor(C.ink).layoutWeight(1)
+          .maxLines(2).minFontSize(13).maxFontSize(15)
         Button(this.busy ? '处理中…' : this.enabledHere ? '关闭' : '开启').height(44)
           .padding({ left: 12, right: 12 }).constraintSize({ minWidth: 64, maxWidth: 104 })
-          .backgroundColor(C.secondaryBg).fontColor(C.tag).fontSize(14).enabled(!this.busy)
+          .backgroundColor(Color.Transparent).fontColor(C.accent).fontSize(14).enabled(!this.busy)
           .accessibilityText(this.enabledHere ? '关闭本机系统通知' : '开启本机系统通知')
           .onClick(() => {
             if (this.enabledHere) push.disable()
@@ -255,7 +256,7 @@ export struct PushSetting {
           })
       }.width('100%')
       Text(this.hint || (this.enabledHere ? '已为当前账号开启，锁屏不展示消息内容' : '开启后，时刻会向服务器登记本机推送标识'))
-        .fontColor(C.muted).fontSize(13).lineHeight(19)
+        .fontColor(C.muted).fontSize(13).lineHeight(19).margin({left: 29})
       if (this.hint) {
         Button('系统通知设置').height(44).fontSize(14).fontColor(C.tag).backgroundColor(Color.Transparent)
           .onClick(() => {

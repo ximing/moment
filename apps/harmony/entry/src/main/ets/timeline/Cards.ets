@@ -2,7 +2,7 @@ import { api, C, Nav, toast, errorText, confirmAction } from '../core/Core'
 import { iconFile, iconLabel } from '../core/Icons'
 import { shortTime } from '../core/Time'
 import {
-  Author, canEditMoment, Chain, MediaItem, Moment, Named, preview, reactions, reactionTotal, resolveMedia, summary,
+  Author, canEditMoment, Chain, MediaItem, Moment, Named, preview, Reaction, reactionTotal, resolveMedia, summary,
   summaryIcon, templatePlace, timeLabel, visuals, mediaColumns
 } from './TimelineModel'
 import { Recording } from './Playback'
@@ -52,13 +52,19 @@ export struct TimelineIcon {
 @Component
 export struct Avatar {
   @Prop person: Author
+  @Prop diameter: number = 36
+  @State failedUrl: string = ''
+
   build() {
     Stack() {
-      Text(Array.from(this.person.nickname)[0] ?? '').fontSize(15).fontColor(C.focus)
-      if (this.person.avatarUrl) {
-        Image(this.person.avatarUrl).width(36).height(36).objectFit(ImageFit.Cover)
+      Text(Array.from(this.person.nickname.trim())[0] || '时').fontSize(this.diameter * 0.42)
+        .fontWeight(FontWeight.Medium).fontColor(C.accent)
+      if (this.person.avatarUrl && this.person.avatarUrl !== this.failedUrl) {
+        Image(this.person.avatarUrl).width('100%').height('100%').objectFit(ImageFit.Cover)
+          .onError(() => { this.failedUrl = this.person.avatarUrl ?? '' })
       }
-    }.width(36).height(36).borderRadius(18).backgroundColor(C.date).clip(true)
+    }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2).backgroundColor(C.wash)
+      .clip(true).accessibilityLevel('no')
   }
 }
 
@@ -71,9 +77,10 @@ export struct Feedback {
     Column({ space: 12 }) {
       Text(this.message).fontSize(15).lineHeight(23).textAlign(TextAlign.Center).fontColor(C.muted)
       if (this.button) {
-        Button(this.button).backgroundColor(C.secondaryBg).fontColor(C.ink).height(44).onClick(() => this.action())
+        Button(this.button, { type: ButtonType.Normal }).borderRadius(12).fontSize(15)
+          .backgroundColor(C.wash).fontColor(C.accent).height(44).onClick(() => this.action())
       }
-    }.width('100%').padding(24)
+    }.width('100%').padding(16)
   }
 }
 
@@ -88,12 +95,14 @@ struct Thumbnail {
           .width('100%').height('100%').objectFit(ImageFit.Cover).onError(() => this.failed = true)
       }
       if (this.item.mime.startsWith('video/')) {
-        Text('▶').fontSize(18).width(44).height(44).textAlign(TextAlign.Center)
-          .backgroundColor(C.ink).fontColor(C.bg).borderRadius(22).accessibilityText('播放视频')
+        Stack() {
+          Polygon({ width: 15, height: 18 }).points([[0, 0], [15, 9], [0, 18]])
+            .fill(Color.White).margin({ left: 3 })
+        }.width(44).height(44).borderRadius(22).backgroundColor('#70000000').accessibilityText('播放视频')
         if (this.item.duration) {
           Column() {
             Text(Math.floor(this.item.duration / 60) + ':' + String(Math.floor(this.item.duration % 60)).padStart(2, '0'))
-              .fontSize(12).fontColor(C.bg).backgroundColor(C.ink).borderRadius(8)
+              .fontSize(12).fontColor(Color.White).backgroundColor('#70000000').borderRadius(6)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           }.width('100%').height('100%').padding(6).alignItems(HorizontalAlign.End).justifyContent(FlexAlign.End)
         }
@@ -107,6 +116,7 @@ export struct MomentBody {
   @Prop item: Moment
   @Prop chain: Chain | undefined = undefined
   @Prop detail: boolean = false
+  @Prop originName: string = ''
   @State mediaWidth: number = 0
   onPerson: (p: Named) => void = () => {}
   onPlace: (label: string) => void = () => {}
@@ -132,22 +142,54 @@ export struct MomentBody {
   labels() {
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
       ForEach(this.item.persons, (p: Named) => {
-        Text('@' + p.name + (p.source === 'ai' ? ' · AI' : '')).fontSize(13).fontColor(C.focus)
-          .constraintSize({ minHeight: this.detail ? 24 : 44 }).padding({ right: 12 })
+        Text('@' + p.name + (p.source === 'ai' ? ' · AI' : '')).fontSize(13).fontColor(C.accent)
+          .constraintSize({ minHeight: this.detail ? 22 : 40 }).padding({ right: 12 })
           .onClick(() => this.onPerson(p))
       }, (p: Named) => p.id + p.name)
       if (this.item.place?.name) {
-        Text('⌖ ' + this.item.place!.name).fontSize(13).fontColor(C.focus)
-          .constraintSize({ minHeight: this.detail ? 24 : 44 }).padding({ right: 12 })
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.local')).fontSize(15).fontColor([C.subtle])
+          Text(this.item.place!.name).fontSize(13).fontColor(C.muted).lineHeight(19).flexShrink(1)
+        }.constraintSize({ minHeight: this.detail ? 22 : 40, maxWidth: '100%' }).padding({ right: 12 })
           .onClick(() => this.onPlace(this.item.place!.name!))
       }
       if (templatePlace(this.item)) {
-        Text('⌖ ' + templatePlace(this.item)).fontSize(13).fontColor(C.muted).padding({ right: 12 })
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.local')).fontSize(15).fontColor([C.subtle])
+          Text(templatePlace(this.item)).fontSize(13).fontColor(C.muted).lineHeight(19).flexShrink(1)
+        }.constraintSize({ minHeight: 22, maxWidth: '100%' }).padding({ right: 12 })
       }
       ForEach(this.item.tags, (tag: Named) => {
-        Text('#' + tag.name).fontSize(13).fontColor(C.tag).padding({ right: 12, top: 4, bottom: 4 })
+        Text('#' + tag.name).fontSize(13).lineHeight(22).fontColor(C.muted).padding({ right: 12 })
       }, (tag: Named) => tag.id + tag.name)
     }.width('100%')
+      .margin({
+        top: !this.detail && (this.item.persons.length || this.item.place?.name) ? -7 : 0,
+        bottom: !this.detail && (this.item.persons.length || this.item.place?.name) ? -7 : 0
+      })
+  }
+
+  @Builder
+  interactions() {
+    Row({ space: 10 }) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        ForEach(this.item.reactions, (r: Reaction) => {
+          Row({ space: 4 }) {
+            TimelineIcon({ value: r.emoji, iconSize: 18 })
+            Text(String(r.count) + (this.item.reactions.length === 1 ? ' 次回应' : ''))
+              .fontSize(13).fontColor(this.item.myReaction === r.emoji ? C.accent : C.muted)
+          }.height(22).margin({ right: 8 })
+        }, (r: Reaction) => r.emoji + r.count)
+        if (this.item.reactions.length > 1) {
+          Text(reactionTotal(this.item) + ' 次回应').fontSize(13).fontColor(C.muted).height(22)
+        }
+      }.layoutWeight(1)
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.message')).fontSize(17).fontColor([C.subtle])
+        Text(this.item.commentCount ? this.item.commentCount + ' 条评论' : '写评论')
+          .fontSize(13).fontColor(C.muted)
+      }
+    }.width('100%').padding({ top: 8 }).border({ width: { top: 1 }, color: C.line })
   }
 
   build() {
@@ -155,13 +197,20 @@ export struct MomentBody {
       Row({ space: 10 }) {
         Avatar({ person: this.item.author })
         Column({ space: 3 }) {
-          Text(this.item.author.nickname).fontWeight(FontWeight.Medium).fontSize(16).fontColor(C.ink)
+          Text(this.item.author.nickname).fontWeight(FontWeight.Medium).fontSize(15).fontColor(C.ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(timeLabel(this.item, shortTime(this.item.happenedAt, this.item.happenedTzOffset), this.chain))
-            .fontColor(C.muted).fontSize(12)
+            .fontColor(C.muted).fontSize(12).lineHeight(17)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.originName && !this.item.payload?.mood) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.link')).fontSize(15).fontColor([C.subtle])
+            Text(this.originName).fontSize(13).fontColor(C.muted).flexShrink(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.constraintSize({ maxWidth: '39%' })
+        }
         if (this.item.payload?.mood) {
-          TimelineIcon({ value: this.item.payload!.mood!, iconSize: 22 })
+          TimelineIcon({ value: this.item.payload!.mood!, iconSize: 21 })
         }
       }.width('100%')
       ForEach(this.item.media.filter((entry: MediaItem) => entry.mime.startsWith('audio/')), (entry: MediaItem) => {
@@ -171,7 +220,7 @@ export struct MomentBody {
         Text('语音转写中…').fontSize(12).fontColor(C.muted)
       }
       if (this.item.content) {
-        Text(this.item.content).fontSize(16).lineHeight(25).fontColor(C.ink)
+        Text(this.item.content).fontSize(16).lineHeight(25).fontColor(C.ink).width('100%')
           .copyOption(this.detail ? CopyOptions.LocalDevice : CopyOptions.None)
       }
       if (this.item.transcript && this.item.transcript !== this.item.content) {
@@ -192,14 +241,7 @@ export struct MomentBody {
         this.labels()
       }
       if (!this.detail) {
-        Row({ space: 8 }) {
-          Text(reactions(this.item)).fontSize(13).fontColor(C.muted).layoutWeight(1)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (reactionTotal(this.item) > 0) {
-            Text(reactionTotal(this.item) + ' 次回应').fontSize(13).fontColor(C.muted)
-          }
-          Text(this.item.commentCount ? this.item.commentCount + ' 条评论  ›' : '写评论  ›').fontSize(13).fontColor(C.muted)
-        }.width('100%')
+        this.interactions()
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -208,6 +250,7 @@ export struct MomentBody {
 @Component
 export struct MomentCard {
   @Prop post: Moment
+  @Prop originName: string = ''
   @Prop chain: Chain | undefined = undefined
   @Prop filterable: boolean = false
   personAction: (person: Named) => void = () => {}
@@ -228,10 +271,11 @@ export struct MomentCard {
   @Builder
   content() {
     Column() {
-      MomentBody({ item: this.post, chain: this.chain,
+      MomentBody({ item: this.post, chain: this.chain, originName: this.originName,
         onPerson: (person: Named) => this.filterable ? this.personAction(person) : this.open(),
         onPlace: (label: string) => this.filterable ? this.placeAction(label) : this.open() })
-    }.width('100%').padding(16).borderRadius(20).backgroundColor(C.surface)
+    }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 12 }).borderRadius(16).backgroundColor(C.surface)
+      .border({ width: 1, color: C.line })
       .onClick(() => this.open())
   }
 
