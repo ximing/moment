@@ -1,7 +1,7 @@
 import { UIAbility, Want, AbilityConstant, wantConstant } from '@kit.AbilityKit'
 import { push } from '../push/Push'
 import { receiveCompose, exportCompose } from '../compose/Bridge'
-import { widgetLink } from '../widget/Today'
+import { widgetLinkFromWant } from '../widget/Today'
 import { display, window } from '@kit.ArkUI'
 import { Crease, deepLink } from '../core/Model'
 
@@ -26,9 +26,7 @@ export default class EntryAbility extends UIAbility {
   private receive(want: Want, launch: AbilityConstant.LaunchParam): void {
     if (receiveCompose(want, launch.launchReason === AbilityConstant.LaunchReason.CONTINUATION)) return
     if (push.capture(want)) return
-    const card = want.parameters?.['momentCard']
-    const record = want.parameters?.['recordId']
-    const link = typeof card === 'string' ? widgetLink(card,typeof record === 'string' ? record : '') : want.uri
+    const link = widgetLinkFromWant(want.parameters as Record<string, Object> | undefined) || want.uri
     if (link && deepLink(link)) AppStorage.setOrCreate('incoming',link)
   }
 

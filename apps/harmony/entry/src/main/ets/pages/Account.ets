@@ -185,8 +185,8 @@ export struct Account {
   private syncDraft(): void { this.draftAvailable = hasDraft() }
 
   private async togglePreview(): Promise<void> {
-    if (!this.previews && !await confirmAction('在桌面显示正文？',
-      '同一设备上的其他人可能看到家庭最新时刻的前 48 个字。可随时在这里关闭。','显示')) return
+    if (this.previews && !await confirmAction('在桌面隐藏卡片内容？',
+      '隐藏后桌面卡片只显示记录类型，不再直接展示正文、图片或直达详情。可随时在这里重新开启。','隐藏')) return
     if (cards.setPreview(!this.previews)) this.previews = !this.previews
   }
 
@@ -331,7 +331,7 @@ export struct Account {
               this.setting($r('sys.symbol.arrow_down_circle'),'检查更新',this.updateLabel(),() => { checkUpdate(true) })
             }.width('100%').borderRadius(16).backgroundColor(C.surface)
             Column() {
-              this.setting($r('sys.symbol.rectangle_grid_2x1'),'桌面卡片正文',this.previews ? '显示' : '隐藏',() => { this.togglePreview() })
+              this.setting($r('sys.symbol.rectangle_grid_2x1'),'桌面卡片内容',this.previews ? '显示' : '隐藏',() => { this.togglePreview() })
               this.rule()
               PushSetting()
             }.width('100%').borderRadius(16).backgroundColor(C.surface)

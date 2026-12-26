@@ -103,7 +103,6 @@ struct Index {
 
   private refreshCards(): void {
     if (!api.userId) return
-    cards.clear()
     clearTimeout(this.cardTimer)
     this.cardTimer = setTimeout(() => { cards.refresh(true) },120)
   }
@@ -131,7 +130,6 @@ struct Index {
     if (!this.loggedIn) {
       clearTimeout(this.cardTimer)
       cards.clear()
-      cards.setPreview(false)
       const empty: Chain[] = []
       AppStorage.setOrCreate('chainList',empty)
       AppStorage.setOrCreate('removedChain','')
