@@ -46,6 +46,34 @@ export function response(status: number, result: string): string {
   throw new RequestError(status,typeof code === 'string' && code ? code : 'HTTP_' + status,payload?.error?.details)
 }
 
+function normalizeProfile(user: Profile): Profile {
+  return {
+    id: user.id,
+    email: user.email,
+    nickname: user.nickname,
+    avatarUrl: typeof user.avatarUrl === 'string' && user.avatarUrl ? user.avatarUrl : null
+  }
+}
+
+function persistedAuth(auth: Auth): string {
+  // HarmonyOS Asset Store caps each SECRET at 1024 bytes. Do not persist
+  // expiring presigned avatar URLs or extra server fields in secure storage;
+  // /api/auth/me refreshes the avatar on startup.
+  const compact: Auth = {
+    user: {
+      id: auth.user.id,
+      email: auth.user.email,
+      nickname: auth.user.nickname,
+      avatarUrl: null
+    },
+    tokens: {
+      accessToken: auth.tokens.accessToken,
+      refreshToken: auth.tokens.refreshToken
+    }
+  }
+  return JSON.stringify(compact)
+}
+
 export class Session {
   beforeClear?: (owner: string, explicit: boolean) => void
   private auth: Auth | null = null
@@ -68,7 +96,17 @@ export class Session {
   restore(): void {
     const secret = this.store.read()
     if (!secret) return
-    this.auth = JSON.parse(secret) as Auth
+    const parsed = JSON.parse(secret) as Auth
+    if (!parsed || !parsed.user || !parsed.user.id || !parsed.tokens || !parsed.tokens.accessToken || !parsed.tokens.refreshToken) {
+      return
+    }
+    this.auth = {
+      user: normalizeProfile(parsed.user),
+      tokens: {
+        accessToken: parsed.tokens.accessToken,
+        refreshToken: parsed.tokens.refreshToken
+      }
+    }
     this.publish(this.auth.user)
     const initial = this.auth
     this.get<Profile>('/api/auth/me').then((user: Profile) => {
@@ -77,14 +115,30 @@ export class Session {
   }
 
   update(user: Profile): void {
-    if (this.auth && this.userId === user.id) this.save({ user: user, tokens: this.auth.tokens })
+    if (!this.auth || this.userId !== user.id) return
+    const next = normalizeProfile(user)
+    const updated: Auth = { user: next, tokens: this.auth.tokens }
+    if (next.email !== this.auth.user.email || next.nickname !== this.auth.user.nickname) {
+      this.store.write(persistedAuth(updated))
+    }
+    this.auth = updated
+    this.publish(next)
   }
 
   private save(auth: Auth): void {
-    if (!auth.user.id || !auth.tokens.accessToken || !auth.tokens.refreshToken) throw new Error('INVALID_SESSION')
-    this.store.write(JSON.stringify(auth))
-    this.auth = auth
-    this.publish(auth.user)
+    if (!auth.user || !auth.user.id || !auth.tokens || !auth.tokens.accessToken || !auth.tokens.refreshToken) {
+      throw new Error('INVALID_SESSION')
+    }
+    const clean: Auth = {
+      user: normalizeProfile(auth.user),
+      tokens: {
+        accessToken: auth.tokens.accessToken,
+        refreshToken: auth.tokens.refreshToken
+      }
+    }
+    this.store.write(persistedAuth(clean))
+    this.auth = clean
+    this.publish(clean.user)
   }
 
   async login(email: string, password: string, nickname?: string): Promise<void> {

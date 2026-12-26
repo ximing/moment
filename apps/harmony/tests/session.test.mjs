@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Session, RequestError, response } from '../entry/src/main/ets/core/Session.ts'
+import {
+  ASSET_SECRET_LIMIT,
+  chunkAlias,
+  clearVaultValue,
+  readVaultValue,
+  writeVaultValue
+} from '../entry/src/main/ets/core/VaultCodec.ts'
 import { noticeTarget } from '../entry/src/main/ets/core/Model.ts'
 import { readFileSync } from 'node:fs'
 
@@ -153,4 +160,143 @@ test('a failed best-effort draft flush cannot block clearing credentials',async(
   api.logout()
   assert.equal(state.cache,'')
   assert.equal(api.userId,'')
+})
+
+test('persisted session strips presigned avatar URLs and extra server fields while keeping avatar in memory',async()=>{
+  const signedAvatar = 'https://moment-bucket.oss-cn-beijing.aliyuncs.com/uploads/users/' +
+    '11111111-2222-3333-4444-555555555555/avatar/66666666-7777-8888-9999-aaaaaaaaaaaa.jpg?' +
+    'X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Content-Sha256=UNSIGNED-PAYLOAD&' +
+    'X-Amz-Credential=LTAI5tDemoAccessKeyId%2F20261226%2Foss-cn-beijing%2Fs3%2Faws4_request&' +
+    'X-Amz-Date=20261226T164000Z&X-Amz-Expires=518400&' +
+    'X-Amz-Signature=' + 'a'.repeat(64) + '&X-Amz-SignedHeaders=host&response-content-type=image%2Fjpeg&x-id=GetObject'
+  const rawLogin = JSON.stringify({
+    user: {
+      id: '11111111-2222-3333-4444-555555555555',
+      email: 'morningxm@hotmail.com',
+      nickname: '席铭',
+      avatarColor: 'sage',
+      avatarIcon: 'sun',
+      avatarUrl: signedAvatar,
+      avatarExpiresAt: '2027-01-01T16:40:00.000Z',
+      createdAt: '2026-05-01T00:00:00.000Z'
+    },
+    tokens: {
+      accessToken: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'x'.repeat(120) + '.' + 'y'.repeat(43),
+      refreshToken: 'r'.repeat(64),
+      expiresIn: 900
+    }
+  })
+  assert.ok(Buffer.byteLength(rawLogin, 'utf8') > ASSET_SECRET_LIMIT)
+
+  let writes = 0
+  let saved = ''
+  const published = []
+  const store = {
+    read: () => saved,
+    write: s => {
+      assert.ok(Buffer.byteLength(s, 'utf8') <= ASSET_SECRET_LIMIT)
+      writes++
+      saved = s
+    },
+    clear: () => { saved = '' }
+  }
+  const api = new Session(store, async (_method, path) => {
+    if (path === '/api/auth/login') return rawLogin
+    if (path === '/api/auth/me') return JSON.stringify({
+      id: '11111111-2222-3333-4444-555555555555',
+      email: 'morningxm@hotmail.com',
+      nickname: '席铭',
+      avatarUrl: signedAvatar + '&v=2'
+    })
+    throw new Error('unexpected ' + path)
+  }, user => published.push(user))
+
+  await api.login('morningxm@hotmail.com', 'secret')
+  assert.equal(writes, 1)
+  assert.equal(published.at(-1).avatarUrl, signedAvatar)
+  const stored = JSON.parse(saved)
+  assert.equal(stored.user.avatarUrl, null)
+  assert.equal(Object.hasOwn(stored.user, 'avatarExpiresAt'), false)
+  assert.equal(Object.hasOwn(stored.tokens, 'expiresIn'), false)
+
+  // Updating only avatarUrl refreshes memory without rewriting secure storage.
+  api.update({
+    id: '11111111-2222-3333-4444-555555555555',
+    email: 'morningxm@hotmail.com',
+    nickname: '席铭',
+    avatarUrl: signedAvatar + '&v=avatar'
+  })
+  assert.equal(writes, 1)
+  assert.equal(published.at(-1).avatarUrl, signedAvatar + '&v=avatar')
+
+  // Updating nickname persists compactly and preserves avatarUrl in memory.
+  api.update({
+    id: '11111111-2222-3333-4444-555555555555',
+    email: 'morningxm@hotmail.com',
+    nickname: '席铭新昵称',
+    avatarUrl: signedAvatar + '&v=nick'
+  })
+  assert.equal(writes, 2)
+  assert.equal(JSON.parse(saved).user.nickname, '席铭新昵称')
+  assert.equal(JSON.parse(saved).user.avatarUrl, null)
+  assert.equal(published.at(-1).avatarUrl, signedAvatar + '&v=nick')
+
+  // Cold restore loads compact session and refreshes avatarUrl via /api/auth/me.
+  const restored = new Session(store, async (_method, path) => {
+    assert.equal(path, '/api/auth/me')
+    return JSON.stringify({
+      id: '11111111-2222-3333-4444-555555555555',
+      email: 'morningxm@hotmail.com',
+      nickname: '席铭新昵称',
+      avatarUrl: signedAvatar + '&v=restored'
+    })
+  }, user => published.push(user))
+  restored.restore()
+  assert.equal(published.at(-1).avatarUrl, null)
+  await new Promise(r => setImmediate(r))
+  assert.equal(published.at(-1).avatarUrl, signedAvatar + '&v=restored')
+})
+
+test('vault codec enforces the 1024-byte AssetStore secret cap via transparent UTF-8 chunking',()=>{
+  const entries = new Map()
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+  const codec = {
+    encode: text => encoder.encode(text),
+    decode: bytes => decoder.decode(bytes)
+  }
+  const slot = {
+    get: alias => entries.get(alias) ?? null,
+    put: (alias, value) => {
+      assert.ok(value.byteLength >= 1 && value.byteLength <= ASSET_SECRET_LIMIT,
+        `secret ${alias} exceeded AssetStore limit: ${value.byteLength}`)
+      entries.set(alias, new Uint8Array(value))
+    },
+    remove: alias => { entries.delete(alias) }
+  }
+  const base = 'moment.session.v1'
+
+  // Compact payload stays in a single entry for backwards compatibility.
+  writeVaultValue(slot, codec, base, '{"ok":true}')
+  assert.deepEqual([...entries.keys()], [base])
+  assert.equal(readVaultValue(slot, codec, base), '{"ok":true}')
+
+  // Oversized multi-byte UTF-8 payload splits cleanly across <=1024B entries and round-trips.
+  const large = JSON.stringify({ note: '时刻🌟'.repeat(320) })
+  assert.ok(encoder.encode(large).byteLength > ASSET_SECRET_LIMIT * 2)
+  writeVaultValue(slot, codec, base, large)
+  assert.ok(entries.has(chunkAlias(base, 0)))
+  assert.ok(entries.has(chunkAlias(base, 1)))
+  assert.equal(readVaultValue(slot, codec, base), large)
+
+  // Shrinking back to a single-slot payload removes obsolete chunks.
+  writeVaultValue(slot, codec, base, '{"small":1}')
+  assert.deepEqual([...entries.keys()], [base])
+  assert.equal(readVaultValue(slot, codec, base), '{"small":1}')
+
+  // Clear removes both manifest and all chunks.
+  writeVaultValue(slot, codec, base, large)
+  clearVaultValue(slot, codec, base)
+  assert.equal(entries.size, 0)
+  assert.equal(readVaultValue(slot, codec, base), '')
 })
