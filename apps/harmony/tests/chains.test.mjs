@@ -47,3 +47,23 @@ test('birthday and trip dates require real calendar days including leap days', a
   assert.equal(validDay('2024-02-29'),true)
   for (const date of ['2025-02-29','2024-02-30','2026-01-1','2026-13-05','']) assert.equal(validDay(date),false)
 })
+
+test('owners can send or revoke expired links, which never regain access by being sent', async () => {
+  const { canManageLink, linkStatus } = await import('../entry/src/main/ets/chains/ChainModel.ts')
+  const now = Date.UTC(2026, 11, 26)
+  const link = { expiresAt: new Date(now).toISOString(), revokedAt: null }
+  for (const clock of [now, now + 1]) {
+    assert.equal(canManageLink('owner', link), true)
+    assert.match(linkStatus(link, clock), /已过期.*无法访问/)
+  }
+  assert.match(linkStatus(link, now - 1), /^至 /)
+  assert.equal(linkStatus({ ...link, expiresAt: null }, now), '永不过期')
+  for (const role of ['editor', 'viewer', '']) {
+    assert.equal(canManageLink(role, link), false)
+    assert.equal(canManageLink(role, { ...link, expiresAt: null }), false)
+  }
+  const revoked = { ...link, revokedAt: new Date(now).toISOString() }
+  assert.equal(canManageLink('owner', revoked), false)
+  assert.equal(linkStatus(revoked, now), '已吊销')
+  assert.equal(linkStatus(revoked, now - 1), '已吊销')
+})

@@ -1,86 +1,13 @@
 import { LengthMetrics } from '@kit.ArkUI'
-import { fileIo } from '@kit.CoreFileKit'
-import { media } from '@kit.MediaKit'
+import { Recording, Movie } from '../timeline/Playback'
+import { preview } from '../timeline/TimelineModel'
 import { C, errorText, toast } from '../core/Core'
 import { Asset, choose, photo, removeAsset, video, VoiceRecorder } from './Capture'
-import { MediaRow } from './Draft'
+import { MediaRow, recordingItem, settleRecording } from './Draft'
 import { FormChip } from './Fields'
 
 function clock(seconds: number): string {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
-}
-
-@Component
-struct Replay {
-  @Prop url: string = ''
-  @Prop path: string = ''
-  @State playing: boolean = false
-  @StorageProp('foreground') @Watch('stop') foreground: boolean = true
-  private player?: media.AVPlayer
-  private file?: fileIo.File
-  private version: number = 0
-
-  aboutToDisappear(): void {
-    this.stop()
-  }
-
-  private async stop(): Promise<void> {
-    this.version++
-    const player = this.player
-    const file = this.file
-    this.playing = false
-    this.player = undefined
-    this.file = undefined
-    if (player) await player.release().catch(() => {})
-    if (file) await fileIo.close(file).catch(() => {})
-  }
-
-  private async toggle(): Promise<void> {
-    if (this.playing) {
-      await this.stop()
-      return
-    }
-    const version = ++this.version
-    this.playing = true
-    const failed = () => {
-      if (version === this.version) {
-        this.stop()
-        toast('语音暂时无法播放')
-      }
-    }
-    try {
-      const player = await media.createAVPlayer()
-      if (version !== this.version) {
-        await player.release()
-        return
-      }
-      this.player = player
-      player.on('error', failed)
-      player.on('stateChange', (state: media.AVPlayerState) => {
-        if (version !== this.version) return
-        if (state === 'initialized') player.prepare().catch(failed)
-        if (state === 'prepared') player.play().catch(failed)
-        if (state === 'completed') this.stop()
-      })
-      if (this.path) {
-        const file = await fileIo.open(this.path, fileIo.OpenMode.READ_ONLY)
-        if (version !== this.version) {
-          await fileIo.close(file)
-          return
-        }
-        this.file = file
-        player.fdSrc = { fd: file.fd }
-      } else {
-        player.url = this.url
-      }
-    } catch {
-      failed()
-    }
-  }
-
-  build() {
-    FormChip({ label: this.playing ? '停止回听' : '回听', tap: () => { this.toggle() } })
-  }
 }
 
 @Component
@@ -98,13 +25,14 @@ export struct Attachments {
   onRemove: (id: string) => void = () => {}
   onChange: (images: Asset[]) => void = () => {}
   @StorageProp('foreground') @Watch('focusChanged') foreground: boolean = true
+  @StorageProp('topPage') @Watch('focusChanged') topPage: string = 'compose'
   private active: boolean = false
   private videoController: VideoController = new VideoController()
 
   private focusChanged(): void {
-    if (this.foreground) return
-    if (this.recording) this.stop(true)
-    if (this.type === 'video' && (this.kept.length || this.recordingOrVideo)) this.videoController.pause()
+    if (this.foreground && this.topPage === 'compose') return
+    if (this.recording) this.stop(!this.recordingOrVideo)
+    if (this.type === 'video' && this.recordingOrVideo) this.videoController.pause()
   }
   private recorder: VoiceRecorder = new VoiceRecorder()
   private timer: number = -1
@@ -169,6 +97,7 @@ export struct Attachments {
   private async start(): Promise<void> {
     if (this.processing || this.recording) return
     this.processing = '启动录音…'
+    AppStorage.set('activeAudio', 0)
     try {
       await this.recorder.begin(() => this.active && this.foreground, () => { this.stop(false) })
       if (!this.active || !this.foreground) {
@@ -189,25 +118,24 @@ export struct Attachments {
     }
   }
 
-  private async stop(keep: boolean): Promise<void> {
+  private async stop(keep: boolean, cancelled: boolean = false): Promise<void> {
     if (!this.recording) return
     clearInterval(this.timer)
     this.recording = false
     this.processing = '录音处理中…'
     try {
+      const previous = this.recordingOrVideo
       const clip = await this.recorder.finish(keep)
-      if (!this.active) {
-        removeAsset(clip)
-        return
-      }
+      const next = settleRecording<Asset>(previous, clip, this.active, removeAsset)
+      if (!this.active) return
       if (clip) {
-        this.recordingOrVideo = clip
+        this.recordingOrVideo = next
         this.onChange([])
-      } else {
-        toast('录音已中断，请重新录制')
+      } else if (!cancelled) {
+        toast(this.recordingOrVideo ? '录音中断，保留了原录音' : '录音已中断，请重新录制')
       }
     } catch {
-      toast('录音未能保存，请重试')
+      if (this.active) toast(this.recordingOrVideo ? '重录未成功，保留了原录音' : '录音未能保存，请重试')
     } finally {
       if (this.active) this.processing = ''
     }
@@ -216,12 +144,17 @@ export struct Attachments {
   @Builder
   tile(uri: string, id: string, videoItem: boolean) {
     Stack({ alignContent: Alignment.TopEnd }) {
-      Image(uri).width(84).height(84).objectFit(ImageFit.Cover).borderRadius(12)
+      if (uri) {
+        Image(uri).width(84).height(84).objectFit(ImageFit.Cover).borderRadius(12)
+      } else {
+        Text(videoItem ? '原视频' : '原图片').fontSize(13).fontColor(C.muted).backgroundColor(C.fieldBg)
+          .width(84).height(84).borderRadius(12).textAlign(TextAlign.Center)
+      }
       if (videoItem) {
         Text('视频').fontColor(C.bg).backgroundColor(C.ink).fontSize(12).padding(4)
           .borderRadius(6).align(Alignment.BottomStart)
       }
-      if (this.current === uri) {
+      if (uri && this.current === uri && this.percent >= 0) {
         Progress({ type: ProgressType.Ring, value: this.percent, total: 100 })
           .width(38).height(38).color(C.action).backgroundColor(C.surface).borderRadius(20)
       } else {
@@ -243,14 +176,21 @@ export struct Attachments {
 
   @Builder
   voice() {
+    if (!this.recording && this.recordingOrVideo) {
+      ForEach([this.recordingOrVideo], (take: Asset) => {
+        Recording({ item: recordingItem(take.uri, take.mime, take.seconds || 0), localPath: take.path })
+      }, (take: Asset) => take.path)
+    }
     Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
       space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       if (this.recording) {
         FormChip({ label: '停止录音', selected: true, tap: () => { this.stop(true) } })
+        if (this.recordingOrVideo) {
+          FormChip({ label: '取消重录', tap: () => { this.stop(false, true) } })
+        }
         Text(clock(this.elapsed) + ' / 5:00').fontColor(C.danger).fontSize(16)
       } else if (this.recordingOrVideo) {
-        Text(clock(this.recordingOrVideo.seconds || 0)).fontSize(16).fontColor(C.ink)
-        Replay({ path: this.recordingOrVideo.path })
+        FormChip({ label: '重录', tap: () => { this.start() } })
         FormChip({ label: '移除', tap: () => {
           removeAsset(this.recordingOrVideo)
           this.recordingOrVideo = undefined
@@ -270,16 +210,20 @@ export struct Attachments {
       }
       if (this.editing && this.type === 'voice') {
         ForEach(this.kept.filter((item: MediaRow) => item.mime.startsWith('audio/')), (row: MediaRow) => {
-          Row({ space: 8 }) {
-            Replay({ url: row.url })
-            Text('保留原录音').fontSize(13).fontColor(C.muted)
+          if (row.url) {
+            Recording({ item: row })
+          } else {
+            Text('原录音暂时无法播放，保存时将保留').fontSize(13).fontColor(C.muted)
           }
         }, (row: MediaRow) => row.id)
       }
       if (this.type === 'video') {
         if (this.editing && this.kept.length) {
-          Video({ controller: this.videoController, src: this.kept[0].url, previewUri: this.kept[0].posterUrl })
-            .width('100%').aspectRatio(1.78).controls(true).borderRadius(14)
+          if (this.kept[0].url) {
+            Movie({ item: this.kept[0] })
+          } else {
+            Text('原视频暂时无法播放，保存时将保留').fontSize(13).fontColor(C.muted)
+          }
         } else if (this.recordingOrVideo) {
           Video({ controller: this.videoController, src: this.recordingOrVideo.uri, previewUri: this.recordingOrVideo.poster?.uri })
             .width('100%').aspectRatio(1.78).controls(true).borderRadius(14)
@@ -296,12 +240,19 @@ export struct Attachments {
       } else if (this.photos.length || this.kept.length) {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           ForEach(this.kept.filter((m: MediaRow) => !m.mime.startsWith('audio/')), (row: MediaRow) => {
-            this.tile(row.posterUrl || row.derivedUrl || row.url, row.id, row.mime.startsWith('video/'))
+            this.tile(preview(row), row.id, row.mime.startsWith('video/'))
           }, (row: MediaRow) => row.id)
           ForEach(this.photos, (item: Asset) => {
             this.tile(item.uri, '', false)
           }, (item: Asset) => item.uri)
         }
+      }
+      if (this.recordingOrVideo && this.current === this.recordingOrVideo.uri && this.percent >= 0) {
+        Row({ space: 8 }) {
+          Text((this.type === 'voice' ? '语音 ' : '视频 ') + this.percent + '%').fontSize(13).fontColor(C.muted)
+          Progress({ type: ProgressType.Linear, value: this.percent, total: 100 }).layoutWeight(1)
+            .color(C.action).backgroundColor(C.line)
+        }.width('100%')
       }
       if (!this.recording && (this.type === 'video' ? !this.editing : this.slots() > 0)) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,

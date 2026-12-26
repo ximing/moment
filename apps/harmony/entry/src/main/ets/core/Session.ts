@@ -21,21 +21,24 @@ export interface Vault {
 export type Send = (method: string, path: string, token: string, body?: Object) => Promise<string>
 export class RequestError extends Error {
   status: number
-  constructor(status: number, code: string) {
+  details?: Object
+  constructor(status: number, code: string, details?: Object) {
     super(code)
     this.status = status
+    if (code === 'VALIDATION_ERROR') this.details = details
   }
 }
 
 interface ErrorPayload {
-  error?: { code?: string }
+  error?: { code?: string; details?: Object }
 }
 
 export function response(status: number, result: string): string {
   if (status >= 200 && status < 300) return result
-  let code = ''
-  try { code = (JSON.parse(result) as ErrorPayload).error?.code || '' } catch {}
-  throw new RequestError(status,code || 'HTTP_' + status)
+  let payload: ErrorPayload = {}
+  try { payload = JSON.parse(result) as ErrorPayload } catch {}
+  const code = payload?.error?.code
+  throw new RequestError(status,typeof code === 'string' && code ? code : 'HTTP_' + status,payload?.error?.details)
 }
 
 export class Session {

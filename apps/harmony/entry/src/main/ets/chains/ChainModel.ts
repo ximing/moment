@@ -177,6 +177,19 @@ export function shareBody(days: number, now: number): ShareBody {
   return body
 }
 
+// Expiry ends anonymous read access. The owner still controls an unrevoked link.
+export function canManageLink(role: string, link: PublicLink): boolean {
+  return role === 'owner' && link.revokedAt === null
+}
+
+export function linkStatus(link: PublicLink, now: number): string {
+  if (link.revokedAt !== null) return '已吊销'
+  if (link.expiresAt === null) return '永不过期'
+  const end = new Date(link.expiresAt)
+  if (end.getTime() <= now) return '已过期，发送后仍无法访问'
+  return '至 ' + end.toLocaleString()
+}
+
 export function moveChain(items: Chain[], from: number, to: number): Chain[] {
   if (from < 0 || from >= items.length || to < 0 || to >= items.length || to === from) return items
   const sorted = items.slice()

@@ -66,3 +66,50 @@ test('SSE dispatches once even at CRLF and multi-line boundaries', () => {
     assert.equal(all[0].data.text,'今天')
   }
 })
+
+test('following a reference cannot pop an editor even if its parent was the target', () => {
+  const chain = new Page('chain','c')
+  const moment = new Page('moment','m')
+  const editor = new Page('compose','c','m')
+  const stack = [new Page('feed'),chain,moment,editor]
+  const related = pushPage(stack,new Page('moment','m'))
+  assert.equal(related.length,5)
+  assert.deepEqual(related.slice(0,-1),stack)
+  assert.notEqual(related.at(-1).key,moment.key)
+  const visit = pushPage(related,new Page('chain','c'))
+  assert.equal(visit.at(-1).page,'chain')
+  assert.equal(visit[3],editor)
+  assert.deepEqual(pushPage(visit,new Page('moment','m')), related)
+  for (const width of [320,360,720,1280]) {
+    const layout = new Layout(width,true)
+    assert.equal(layout.widthFor(related,editor),layout.right ? layout.left : 0)
+    assert.equal(layout.widthFor(related.slice(0,-1),editor),layout.right || width)
+  }
+})
+
+test('reopening refreshes the current thread, including a deletion on another device', async () => {
+  const { readConversation } = await import('../entry/src/main/ets/core/Model.ts')
+  const rows = [{id:'t',title:'最近'}]
+  const messages = [{id:'m',role:'user',content:'今天',moments:[]}]
+  const loaded = await readConversation('t',async()=>rows,async id=>{
+    assert.equal(id,'t')
+    return messages
+  },()=>true)
+  assert.deepEqual(loaded,{threads:rows,selected:'t',messages})
+  for (const selected of ['','removed']) {
+    assert.deepEqual(await readConversation(selected,async()=>rows,assert.fail,()=>true),
+      {threads:rows,selected:'',messages:[]})
+  }
+})
+
+test('late history responses cannot overwrite newer selections or a streaming answer', async () => {
+  const { readConversation } = await import('../entry/src/main/ets/core/Model.ts')
+  const rows = [{id:'t',title:'最近'}]
+  let active = false
+  assert.equal(await readConversation('t',async()=>rows,assert.fail,()=>active),undefined)
+  active = true
+  assert.equal(await readConversation('t',async()=>rows,async()=>{
+    active = false
+    return []
+  },()=>active),undefined)
+})

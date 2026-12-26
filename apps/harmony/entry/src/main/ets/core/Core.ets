@@ -4,7 +4,7 @@ import { UIContext } from '@kit.ArkUI'
 import { Session, Profile, response, RequestError } from './Session'
 import { SecureStore } from './Vault'
 import { Page, pushPage, tabs } from './Model'
-import { COPY } from './Errors'
+import { COPY, validationHint } from './Errors'
 import { C } from './Colors'
 
 export { C }
@@ -29,7 +29,8 @@ export async function confirmAction(title: string, message: string, action: stri
 
 export function errorText(e: Error): string {
   const code = e.message || ''
-  if (COPY[code]) return COPY[code]
+  if (e instanceof RequestError && code === 'VALIDATION_ERROR') return validationHint(e.details)
+  if (typeof COPY[code] === 'string') return COPY[code]
   if (code === 'HTTP_401') return COPY.UNAUTHORIZED
   if (code === 'HTTP_403') return COPY.CHAIN_ROLE_INSUFFICIENT
   if (/[\u4e00-\u9fa5]/.test(code) && code.length < 80) return code
@@ -70,7 +71,7 @@ export const api: Session = new Session(new SecureStore(),send,(user: Profile | 
 })
 
 class NavigationState {
-  guard?: () => boolean
+  guard?: (retaining?: boolean) => boolean
   stack: Page[] = [new Page('feed')]
   render: (pages: Page[]) => void = () => {}
 
@@ -90,6 +91,13 @@ class NavigationState {
 
   home(tab: string = 'feed', changed: boolean = false): void {
     if (!changed && this.guard?.()) return
+    const editor = this.stack.findIndex((p: Page) => p.page === 'compose')
+    if (this.guard && editor >= 0 && editor < this.stack.length - 1) {
+      this.apply(this.stack.slice(0,editor + 1))
+      if (changed) this.changed()
+      toast('已回到草稿，请先完成这次编辑')
+      return
+    }
     this.apply([this.stack[0].page === tab ? this.stack[0] : new Page(tab)])
     if (changed) this.changed()
   }
@@ -97,7 +105,20 @@ class NavigationState {
   open(page: string, id: string = '', extra: string = ''): void {
     if (page === 'assistant') { this.assistant(id,extra); return }
     if (tabs.includes(page)) { this.home(page); return }
+    if (page === 'compose') {
+      const editor = this.stack.findIndex((p: Page) => p.page === 'compose')
+      if (editor >= 0) {
+        this.apply(this.stack.slice(0,editor + 1))
+        toast('已回到草稿，请先完成这次编辑')
+        return
+      }
+    }
     if (this.guard?.()) return
+    this.apply(pushPage(this.stack,new Page(page,id,extra)))
+  }
+
+  openRelated(page: string, id: string, extra: string = ''): void {
+    if (!['chain','moment','recap'].includes(page) || !id || this.guard?.(true)) return
     this.apply(pushPage(this.stack,new Page(page,id,extra)))
   }
 
@@ -123,9 +144,13 @@ export struct Header {
   @Prop title: string = ''
   @Prop back: boolean = true
   @Prop showAssistant: boolean = true
+  @Prop momentId: string = ''
+  @Prop secondary: string = ''
+  onSecondary: () => void = () => {}
   @StorageProp('topPage') currentPage: string = 'feed'
 
   private ask(): void {
+    if (this.momentId) { Nav.open('assistant','',this.momentId); return }
     const top = Nav.stack[Nav.stack.length - 1]
     const chain = ['chain','settings','recap','search'].includes(top.page) ? top.id : ''
     Nav.open('assistant',chain,top.page === 'moment' ? top.id : '')
@@ -142,10 +167,14 @@ export struct Header {
       }
       Text(this.title).fontSize(this.back ? 19 : 24).fontWeight(FontWeight.Bold).fontColor(C.ink)
         .maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis}).layoutWeight(1)
-      if (this.showAssistant && !['invite','chain','moment'].includes(this.currentPage)) {
+      if (this.showAssistant && this.currentPage !== 'invite' && (this.momentId || !['chain','moment'].includes(this.currentPage))) {
         Button({type: ButtonType.Circle}) {
           Image($r('app.media.nav_message_circle')).width(21).height(21)
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('问问时刻').onClick(() => this.ask())
+      }
+      if (this.secondary) {
+        Button(this.secondary).fontSize(14).fontColor(C.tag).height(44).padding({left: 8,right: 8})
+          .backgroundColor(Color.Transparent).onClick(() => this.onSecondary())
       }
       if (this.action) {
         Button(this.action).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.tag)

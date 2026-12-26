@@ -5,7 +5,7 @@ import { pickImage } from '../compose/Upload'
 import { ChainMark, MemberMark, swatch } from './Identity'
 import {
   Chain, ChainPayload, Trip, validDay, COLORS, ICONS, Invitation, InviteBody, Job, Jobs, Links, Member, MemberRole, NewName,
-  Person, Persons, Profile, PublicLink, roleTitle, sections, sectionTitle, shareBody, Tag, Tags, Transfer
+  Person, Persons, Profile, PublicLink, canManageLink, linkStatus, roleTitle, sections, sectionTitle, shareBody, Tag, Tags, Transfer
 } from './ChainModel'
 
 function expired(expiresAt: string | null): boolean {
@@ -48,6 +48,7 @@ export struct SettingsPage {
   @State email: string = ''
   @State inviteRole: string = 'editor'
   @State links: PublicLink[] = []
+  @State linkTime: number = Date.now()
   @State days: number = 0
   @State tags: Tag[] = []
   @State persons: Person[] = []
@@ -159,8 +160,21 @@ export struct SettingsPage {
 
   private schedulePoll(): void {
     this.stopPolling()
-    if (this.active && this.foreground && this.visible && this.owner() && this.current === 'jobs') {
+    if (!this.active || !this.foreground || !this.visible || !this.owner()) return
+    if (this.current === 'jobs') {
       this.timer = setTimeout(() => { this.loadSection(true) }, 10000)
+    } else if (this.current === 'share') {
+      // Refresh the on-screen label at the next expiry without polling the API.
+      this.linkTime = Date.now()
+      let next = Infinity
+      for (const link of this.links) {
+        if (link.revokedAt || !link.expiresAt) continue
+        const end = Date.parse(link.expiresAt)
+        if (end > this.linkTime) next = Math.min(next, end)
+      }
+      if (Number.isFinite(next)) {
+        this.timer = setTimeout(() => this.schedulePoll(), Math.min(next - this.linkTime, 86400000))
+      }
     }
   }
 
@@ -396,7 +410,9 @@ export struct SettingsPage {
   }
 
   private async revoke(id: string, invite: boolean): Promise<void> {
-    if (!await confirmAction(invite ? '吊销邀请' : '吊销分享链接', '吊销后，原链接将立即失效。', '吊销')) return
+    if (!this.owner()) return
+    if (!await confirmAction(invite ? '吊销邀请' : '吊销分享链接', '吊销后将无法再使用这条链接。', '吊销')) return
+    if (!this.active || !this.owner()) return
     await this.apply(async () => {
       await api.delete<void>((invite ? '/api/invites/' : '/api/share-links/') + id)
       if (invite) this.generated = ''
@@ -625,9 +641,9 @@ export struct SettingsPage {
     ForEach(this.links, (link: PublicLink) => {
       Column({ space: 4 }) {
         Text(WEB + '/share/' + link.token.slice(0, 8) + '…').fontSize(15).fontColor(C.ink)
-        this.hint(dateLabel(link.createdAt) + ' · ' + (link.revokedAt ? '已吊销' :
-          expired(link.expiresAt) ? '已过期' : link.expiresAt ? '至 ' + dateLabel(link.expiresAt) : '永不过期'))
-        if (!link.revokedAt && !expired(link.expiresAt)) {
+        Text(dateLabel(link.createdAt) + ' · ' + linkStatus(link, this.linkTime))
+          .fontSize(13).fontColor(C.muted).lineHeight(20)
+        if (canManageLink(this.chain?.myRole ?? '', link)) {
           Row() {
             this.action('发送', false, () => this.send(link.token, false))
             this.action('吊销', true, () => this.revoke(link.id, false))

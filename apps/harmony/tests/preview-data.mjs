@@ -38,10 +38,19 @@ export function seed(root,screen) {
     }
     writeFileSync(path,text)
   }
-  const route = {feed:'',hover:"Nav.open('moment','item0')",assistant:"Nav.open('assistant')",settings:"Nav.home('chains'); Nav.open('settings','chain0','profile')",chains:"Nav.home('chains')", detail:"Nav.open('moment','item0')", fold:"Nav.open('moment','item0')",
+  const route = {feed:'',update:"AppStorage.setOrCreate('updateState','available')",chain:"Nav.open('chain','chain0')",search:"Nav.open('search','chain0')",
+    related:"Nav.open('moment','item0'); Nav.open('compose','chain0')",hover:"Nav.open('moment','item0')",assistant:"Nav.open('assistant')",settings:"Nav.home('chains'); Nav.open('settings','chain0','profile')",chains:"Nav.home('chains')", detail:"Nav.open('moment','item0')", fold:"Nav.open('moment','item0')",
     compose:"Nav.open('compose','chain0')", resize:"Nav.open('compose','chain0')", me:"Nav.home('me')", notifications:"Nav.home('notifications')"}[screen]
   assert.notEqual(route,undefined)
   const mock = Object.fromEntries(Object.entries(fixtures).map(([key,val]) => [key,JSON.stringify(val)]))
+  if (screen === 'chain') {
+    mock['/api/chains/chain0'] = JSON.stringify({
+      ...fixtures['/api/chains/chain0'],
+      membersPreview:['小满','阿舟','小雨'].map((nickname,i)=>({userId:'m'+i,nickname,role:i?'editor':'owner',avatarUrl:null})),
+      templateManifest:{views:[{type:'timeline',groupBy:'trips',label:'行程'},{type:'map',label:'足迹地图'}]}
+    })
+    mock['/api/chains/chain0/recaps'] = JSON.stringify({recaps:[{period:'2026-10',status:'degraded'}]})
+  }
   edits('core/Core.ets',[
     ['export const api: Session = new Session(new SecureStore(),send,',`
 class DemoVault {
@@ -60,14 +69,36 @@ export const api: Session = new Session(new DemoVault(),mock,`]
     ['    this.start()',`    this.start()
     ${route}
     ${screen === 'fold' ? 'this.crease = new Crease(340,22,720)' : screen === 'hover' ? 'this.crease = new Crease(365,20,420,true)' : ''}
-    ${screen === 'resize' ? `setTimeout(() => { this.previewWidth = 840 },2500)
-    setTimeout(() => { this.previewWidth = 600 },5000)
-    setTimeout(() => { this.previewWidth = 360 },7500)` : ''}`],
+    `],
+    // Start after initial layout. On a cold Previewer the first paint can lag
+    // aboutToAppear by over one second, so startup timers can skip a frame.
+    ...(['related','resize'].includes(screen) ? [
+      ['  private heightVp:', '  private previewStarted: boolean = false\n  private heightVp:'],
+      ['        this.heightVp = Number(area.height)',`        this.heightVp = Number(area.height)
+        if (!this.previewStarted && this.heightVp > 0) {
+          this.previewStarted = true
+          ${screen === 'related' ? `setTimeout(() => { Nav.open('assistant') },2500)` :
+          `setTimeout(() => { this.previewWidth = 840 },2500)
+          setTimeout(() => { this.previewWidth = 600 },5000)
+          setTimeout(() => { this.previewWidth = 360 },7500)`}
+        }`]
+    ] : []),
     ...(screen === 'resize' ? [
       ['  private widthVp:', '  @State previewWidth: number = 360\n  private widthVp:'],
       ["    }.width('100%').height('100%').backgroundColor(C.bg)\n      .onAreaChange", "    }.width(this.previewWidth).height('100%').backgroundColor(C.bg)\n      .onAreaChange"]
     ] : [])
   ])
+  if (screen === 'related') {
+    edits('pages/Assistant.ets',[
+      ['aboutToAppear(): void { this.reopen() }',`aboutToAppear(): void {
+        this.reopen()
+        setTimeout(() => {
+          this.applyFrame({event:'navigate',data:{target:'moment',momentId:'item0'}})
+          setTimeout(() => { Nav.back() },2500)
+        },2500)
+      }`]
+    ])
+  }
   edits('compose/Compose.ets',[
     ['if (!edit) this.devicePlace(false)',`if (!edit && !previewFilled) {
         previewFilled = true

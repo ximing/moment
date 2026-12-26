@@ -96,6 +96,14 @@ export class Filter {
   published: boolean = false
   cursor: string = ''
 
+  clear(keepChain: boolean): void {
+    if (!keepChain) this.chainId = ''
+    this.tagId = ''
+    this.personId = ''
+    this.place = ''
+    this.cursor = ''
+  }
+
   listPath(single: boolean): string {
     const path = single ? '/api/chains/' + this.chainId + '/moments?limit=20' :
       '/api/feed?limit=20&order=' + (this.published ? 'created_at' : 'happened_at') +
@@ -117,10 +125,11 @@ export class Filter {
 
 export function describeSearch(parsed?: Parsed): string {
   if (!parsed) return ''
-  const bits = parsed.personNames.slice()
+  const bits: string[] = []
+  if (parsed.personNames.length) bits.push(parsed.personNames.join('、'))
   if (parsed.place) bits.push(parsed.place)
   const t = parsed.time
-  if (t && t.kind === 'range') bits.push((t.from ?? '').slice(0, 10) + ' 至 ' + (t.to ?? '').slice(0, 10))
+  if (t && t.kind === 'range') bits.push((t.from ?? '').slice(0, 10) + ' – ' + (t.to ?? '').slice(0, 10))
   if (t && t.kind === 'wall_date') bits.push(t.year + '年' + t.month + '月' + t.day + '日')
   if (parsed.text) bits.push(parsed.text)
   return bits.join(' · ')
@@ -243,4 +252,29 @@ export async function resolveMedia(items: MediaItem[], detail: boolean, lookup: 
       if (!item.posterDerivedUrl && !item.posterUrl) item.posterUrl = await signed(item.posterMediaId, false, lookup) || null
     }
   }
+}
+
+export function searchSummary(previous: string, more: boolean, parsed?: Parsed): string {
+  if (more) return previous
+  if (!parsed) return ''
+  const description = describeSearch(parsed)
+  return description ? '找到：' + description : '搜索结果'
+}
+
+export function templatePlace(item: Moment): string {
+  const label = item.payload?.geo?.place_name?.trim() ?? ''
+  return label === item.place?.name?.trim() ? '' : label
+}
+
+export function recapLabel(recap?: Recap): string {
+  if (!recap || (recap.status !== 'ready' && recap.status !== 'degraded')) return ''
+  return Number(recap.period.slice(5)) + ' 月回顾' + (recap.status === 'degraded' ? '（简版）' : '')
+}
+
+export function audioLength(playerMs: number, declaredSeconds: number | null): number {
+  return playerMs > 0 ? playerMs : Math.max(0, (declaredSeconds ?? 0) * 1000)
+}
+
+export function audioPosition(ms: number, lengthMs: number): number {
+  return Math.max(0, Math.min(Math.round(ms), lengthMs - 1))
 }

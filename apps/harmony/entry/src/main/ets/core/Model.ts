@@ -15,7 +15,11 @@ export class Page {
 export const tabs: string[] = ['feed', 'chains', 'notifications', 'me']
 
 export function pushPage(stack: Page[], next: Page): Page[] {
-  const existing = stack.findIndex((p: Page) => p.page === next.page && p.id === next.id && p.extra === next.extra)
+  // A link back to the source of a draft must open above the editor.
+  // Reusing an older entry would unmount the editor and delete its local files.
+  const editor = stack.findIndex((p: Page) => p.page === 'compose')
+  const existing = stack.findIndex((p: Page, i: number) =>
+    i > editor && p.page === next.page && p.id === next.id && p.extra === next.extra)
   if (existing >= 0) return stack.slice(0, existing + 1)
   const last = stack[stack.length - 1]
   const sibling = last && next.page === last.page && ['chain', 'moment', 'recap'].includes(next.page)
@@ -166,6 +170,24 @@ export interface Message {
   role: string
   content: string
   moments: Reference[]
+}
+
+interface Conversation {
+  threads: Thread[]
+  selected: string
+  messages: Message[]
+}
+
+// Only publish a complete, current snapshot. A newer send, selection or logout
+// invalidates both the thread list and any detail request already in flight.
+export async function readConversation(selected: string, list: () => Promise<Thread[]>,
+  detail: (key: string) => Promise<Message[]>, current: () => boolean): Promise<Conversation | undefined> {
+  const threads = await list()
+  if (!current()) return undefined
+  const key = selected && threads.some((t: Thread) => t.id === selected) ? selected : ''
+  const messages: Message[] = key ? await detail(key) : []
+  if (!current()) return undefined
+  return { threads: threads, selected: key, messages: messages }
 }
 
 export interface EventData {

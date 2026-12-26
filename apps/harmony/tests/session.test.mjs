@@ -104,3 +104,23 @@ test('bundled assistant Markdown parser matches RN and never promotes script URI
   const [parsed]=parseAgentMarkdown('javascript:bad **内容** moment:12345678-abcd-abcd-abcd-123456789012')
   assert.deepEqual(parsed.inlines.filter(v=>v.type==='link').map(v=>v.kind),['moment'])
 })
+
+test('validation issues produce unique actionable hints and never leak service text',async()=>{
+  const { validationHint } = await import('../entry/src/main/ets/core/Errors.ts')
+  function hint(details) {
+    try {
+      response(400,JSON.stringify({error:{code:'VALIDATION_ERROR',details}}))
+      assert.fail('expected a validation error')
+    } catch (err) {
+      assert.equal(err.message,'VALIDATION_ERROR')
+      return validationHint(err.details)
+    }
+  }
+  assert.equal(hint([{path:['mediaIds',0]},{path:['mediaIds',1]},{path:['place','name']}]),
+    '图片或视频需要重新选；地点需要改一下')
+  assert.equal(hint([{code:'unrecognized_keys',keys:['chainId']}]),'换链这一步线上服务还没更新，时刻先留在原来的链上')
+  assert.equal(hint([{message:'CONTENT_REQUIRED',path:['content']}]),'先写一句此刻吧')
+  for (const bad of [undefined,null,{},[null,{},'x',{message:'internal details',path:['constructor']},{message:'toString'}]]) {
+    assert.equal(hint(bad),'有些内容需要改一改')
+  }
+})

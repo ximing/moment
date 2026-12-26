@@ -1,3 +1,5 @@
+import { systemShare } from '@kit.ShareKit'
+import { uniformTypeDescriptor } from '@kit.ArkData'
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { rcp } from '@kit.RemoteCommunicationKit'
@@ -30,12 +32,44 @@ async function saveTarget(path: string, basename: string, ext: string, album: bo
   }
 }
 
-// No Moment credentials are sent to storage. Keep the partial file private
-// until the original has downloaded, then write only to a user-selected URI.
-export async function exportPicture(item: MediaItem, album: boolean): Promise<boolean> {
+// ShareController.show() opens the panel before the recipient has read the URI.
+// Keep that private copy temporarily. Also sweep interrupted exports on next use.
+const SHARE_LIFETIME = 60 * 60 * 1000
+
+async function cleanShared(cache: string): Promise<void> {
+  try {
+    const files = await fileIo.listFile(cache)
+    for (const file of files) {
+      const match = /^Moment-share-(\d+)\.(jpg|gif|png|webp|heic|heif)$/.exec(file)
+      if (match && Date.now() - Number(match[1]) >= SHARE_LIFETIME) {
+        await fileIo.unlink(cache + '/' + file).catch(() => {})
+      }
+    }
+  } catch { /* The OS can remove private cache files at any time. */ }
+}
+
+async function shareOriginal(path: string): Promise<void> {
+  try {
+    const data = new systemShare.SharedData({
+      utd: uniformTypeDescriptor.UniformDataType.IMAGE,
+      uri: fileUri.getUriFromPath(path)
+    })
+    await new systemShare.ShareController(data).show(context(), {})
+  } catch {
+    throw new Error('未能打开系统分享')
+  }
+}
+
+export type ExportTarget = 'album' | 'file' | 'share'
+
+// Download bytes only, never share a signed source URL or a Moment token.
+export async function exportPicture(item: MediaItem, target: ExportTarget): Promise<boolean> {
   if (!/^https?:\/\//i.test(item.url)) throw new Error('图片地址无效')
   const epoch = api.epoch
-  const name = 'Moment-' + Date.now()
+  const sharing = target === 'share'
+  const name = (sharing ? 'Moment-share-' : 'Moment-') + Date.now()
+  let shared = false
+  if (sharing) cleanShared(context().cacheDir)
   const ext = suffix(item.mime)
   const path = context().cacheDir + '/' + name + '.' + ext
   let session: rcp.Session | undefined = undefined
@@ -49,7 +83,12 @@ export async function exportPicture(item: MediaItem, album: boolean): Promise<bo
     const response = await session.fetch(request)
     if (response.statusCode !== 200) throw new Error('图片下载失败')
     if (epoch !== api.epoch) return false
-    const uri = await saveTarget(path, name, ext, album)
+    if (sharing) {
+      await shareOriginal(path)
+      shared = true
+      return true
+    }
+    const uri = await saveTarget(path, name, ext, target === 'album')
     if (!uri || epoch !== api.epoch) return false
     destination = await fileIo.open(uri, fileIo.OpenMode.WRITE_ONLY)
     await fileIo.copyFile(path, destination.fd)
@@ -62,6 +101,10 @@ export async function exportPicture(item: MediaItem, album: boolean): Promise<bo
   } finally {
     session?.close()
     if (destination) await fileIo.close(destination).catch(() => {})
-    await fileIo.unlink(path).catch(() => {})
+    if (shared) {
+      setTimeout(() => { fileIo.unlink(path).catch(() => {}) }, SHARE_LIFETIME)
+    } else {
+      await fileIo.unlink(path).catch(() => {})
+    }
   }
 }

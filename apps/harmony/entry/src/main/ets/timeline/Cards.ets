@@ -1,6 +1,6 @@
 import { api, C, Nav, toast, errorText, confirmAction } from '../core/Core'
 import {
-  Author, Chain, MediaItem, Moment, Named, preview, reactions, resolveMedia, summary, timeLabel, visuals
+  Author, Chain, MediaItem, Moment, Named, preview, reactions, resolveMedia, summary, templatePlace, timeLabel, visuals
 } from './TimelineModel'
 import { Recording } from './Playback'
 
@@ -121,8 +121,9 @@ export struct MomentBody {
         Text('⌖ ' + this.item.place!.name).fontSize(13).fontColor(C.focus)
           .constraintSize({ minHeight: this.detail ? 24 : 44 }).padding({ right: 12 })
           .onClick(() => this.onPlace(this.item.place!.name!))
-      } else if (this.item.payload?.geo?.place_name) {
-        Text('⌖ ' + this.item.payload!.geo!.place_name).fontSize(13).fontColor(C.muted).padding({ right: 12 })
+      }
+      if (templatePlace(this.item)) {
+        Text('⌖ ' + templatePlace(this.item)).fontSize(13).fontColor(C.muted).padding({ right: 12 })
       }
       ForEach(this.item.tags, (tag: Named) => {
         Text('#' + tag.name).fontSize(13).fontColor(C.tag).padding({ right: 12, top: 4, bottom: 4 })

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  Filter, babyAge, describeSearch, EMOJIS, gallery, groupTrips, preview, reactionLabel, resolveMedia, summary, visuals, wallTime
+  audioLength, audioPosition, Filter, babyAge, describeSearch, EMOJIS, gallery, groupTrips, preview, reactionLabel,
+  recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime
 } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 
 test('feed and chain URLs use snake_case and encode the location and opaque cursor once', () => {
@@ -94,4 +95,54 @@ test('media keeps signed URLs and only requests legacy references by trusted med
   assert.equal(video.url,'https://cdn.example.test/api/media/v')
   assert.equal(invalid.url,'')
   assert.equal(unsafe.url,'')
+})
+
+test('clear removes every feed filter and cursor without changing the selected order', () => {
+  for (const published of [false, true]) {
+    const f = Object.assign(new Filter(), { published, chainId: 'a', tagId: 'b', personId: 'c', place: '地铁站', cursor: 'old' })
+    f.clear(false)
+    assert.equal(f.listPath(false), '/api/feed?limit=20&order=' + (published ? 'created_at' : 'happened_at'))
+    f.chainId = 'aa'
+    f.clear(true)
+    assert.equal(f.chainId, 'aa')
+  }
+})
+
+test('search keeps the submitted interpretation even when subsequent pages omit or change parsed', () => {
+  const first = searchSummary('', false, {personNames:['妈妈'],place:'北京',time:null,text:'郊游'})
+  assert.equal(first, '找到：妈妈 · 北京 · 郊游')
+  assert.equal(searchSummary(first, true), first)
+  assert.equal(searchSummary(first, true, {personNames:[],text:'其他'}), first)
+  assert.equal(searchSummary(first, false, {personNames:[], text:''}), '搜索结果')
+  assert.equal(searchSummary(first, false), '')
+})
+
+test('search groups names and ranges using the RN summary labels', () => {
+  const range = { kind: 'range', from: '2026-06-01T00:00:00Z', to: '2026-08-31T23:59:59Z' }
+  assert.equal(searchSummary('', false, { personNames: ['妈妈', '爸爸'], time: range, place: '长城', text: '' }),
+    '找到：妈妈、爸爸 · 长城 · 2026-06-01 – 2026-08-31')
+})
+
+test('template location and filterable place can coexist, identical text is not duplicated', () => {
+  const post = { place:{name:'苏州'}, payload:{geo:{place_name:'拙政园'}} }
+  assert.equal(templatePlace(post),'拙政园')
+  post.place.name = '拙政园'
+  assert.equal(templatePlace(post),'')
+  assert.equal(templatePlace({...post, place:null}),'拙政园')
+})
+
+test('recap entrance only shows the latest completed month and flags a degraded recap', () => {
+  assert.equal(recapLabel({period:'2026-04',status:'degraded'}),'4 月回顾（简版）')
+  assert.equal(recapLabel({period:'2026-12',status:'ready'}),'12 月回顾')
+  assert.equal(recapLabel({period:'2026-06',status:'generating'}),'')
+  assert.equal(recapLabel(undefined),'')
+})
+
+test('voice seeks use seconds before preparation and clamp to the actual player duration', () => {
+  assert.equal(audioLength(0, 45), 45000)
+  assert.equal(audioLength(-1, null), 0)
+  assert.equal(audioLength(44321, 45), 44321)
+  assert.equal(audioPosition(23456.75, 45000), 23457)
+  assert.equal(audioPosition(45000, 44321), 44320)
+  assert.equal(audioPosition(-1, 0), 0)
 })

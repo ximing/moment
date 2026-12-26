@@ -1,7 +1,9 @@
 import test from 'node:test'
+import { resolveMedia, preview } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 import { uploadParts } from '../entry/src/main/ets/compose/Multipart.ts'
 import assert from 'node:assert/strict'
-import { Draft, asWall, asLocal, coordinate, exifWall, setValue, fieldsFor } from '../entry/src/main/ets/compose/Draft.ts'
+import { matchesPerson, recordingItem, settleRecording, uploadPercent, Draft, asWall, asLocal, coordinate,
+  exifWall, setValue, fieldsFor } from '../entry/src/main/ets/compose/Draft.ts'
 
 const choices = [
   { id: 'a', template: 'baby' },
@@ -128,4 +130,115 @@ test('missing ETag or missing part URL aborts before completing the object', asy
   const sign = async () => ({ urls: [{ partNumber: 1, url: 'part-1' }] })
   await assert.rejects(uploadParts({}, 1024, sign, async () => ''), /校验/)
   await assert.rejects(uploadParts({}, 9 * 1024 * 1024, sign, async () => 'etag'), /地址/)
+})
+
+const position = async () => ({ lat: 40, lng: 116 })
+const photoPosition = async () => ({ lat: 31, lng: 121 })
+
+test('locating adds coordinates without replacing typed text and EXIF leaves both alone', async () => {
+  const draft = new Draft()
+  draft.setPlaceName(' 家里的花园 ')
+  await draft.position('tap', position, async () => '路口')
+  await draft.position('photo', photoPosition, async () => '上海')
+  assert.deepEqual(draft.place(), { name: '家里的花园', lat: 40, lng: 116 })
+  draft.removeCoords()
+  await draft.position('photo', photoPosition, async () => '上海')
+  assert.deepEqual(draft.place(), { name: '家里的花园' })
+  const previous = edited()
+  await previous.position('tap', position, async () => '新地名')
+  assert.deepEqual(previous.body({}, 0, false).place, { name: '家', lat: 40, lng: 116 })
+})
+
+test('EXIF supersedes automatic device location, but a late response never replaces manual edits', async () => {
+  const draft = new Draft()
+  let resolve
+  const pending = new Promise(r => { resolve = r })
+  const request = draft.position('auto', position, async () => pending)
+  await Promise.resolve()
+  await draft.position('photo', photoPosition, async () => '上海')
+  resolve('旧地名')
+  await request
+  assert.deepEqual(draft.place(), { name: '上海', lat: 31, lng: 121 })
+  const late = draft.position('tap', position, async () => '地址')
+  await Promise.resolve()
+  draft.setPlaceName('小区')
+  await late
+  assert.deepEqual(draft.place(), { name: '小区', lat: 40, lng: 116 })
+  assert.equal(draft.positionBusy, false)
+})
+
+test('a new draft stays current after 10 minutes unless a picker or EXIF changed its time', t => {
+  const now = Date.parse('2026-07-20T12:00:00Z')
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const draft = new Draft()
+  draft.content = '日常'
+  draft.chainId = 'a'
+  t.mock.timers.tick(1200000)
+  assert.equal(draft.body({}, 0, false).isBackfill, false)
+  draft.setWall(asWall(new Date(now)), false)
+  assert.equal(draft.body({}, 0, false).isBackfill, true)
+  const tenMinutesAgo = asWall(new Date(Date.now() - 600000))
+  draft.setWall(tenMinutesAgo, true)
+  t.mock.timers.tick(60000)
+  draft.setWall(asWall(new Date(now)), false)
+  assert.equal(draft.wall, tenMinutesAgo)
+  assert.equal(draft.body({}, 0, false).isBackfill, false)
+  draft.setWall(tenMinutesAgo, true)
+  assert.equal(draft.body({}, 0, false).isBackfill, true)
+  const edit = edited()
+  const original = edit.wall
+  edit.setWall(tenMinutesAgo, false)
+  assert.equal(edit.wall, original)
+})
+
+test('English members and dictionary names match mixed-case substrings', () => {
+  assert.ok(matchesPerson('Alice Wang', '  LiCE  '))
+  assert.ok(matchesPerson('Alice 王', 'E 王'))
+  assert.ok(!matchesPerson('Alice', 'Alicia'))
+})
+
+test('recording replacement preserves prior take on failure or cancellation and never deletes both files', () => {
+  const old = { path: '/old', uri: 'file:///old', seconds: 33, mime: 'audio/mp4' }
+  const fresh = { path: '/fresh' }
+  const discarded = []
+  const discard = item => discarded.push(item.path)
+  assert.equal(settleRecording(old, undefined, true, discard), old)
+  assert.deepEqual(discarded, [])
+  assert.equal(settleRecording(old, fresh, false, discard), old)
+  assert.deepEqual(discarded, ['/fresh'])
+  assert.equal(settleRecording(old, fresh, true, discard), fresh)
+  assert.deepEqual(discarded, ['/fresh', '/old'])
+  const row = recordingItem(old.uri, old.mime, old.seconds)
+  assert.equal(row.duration, 33)
+  assert.equal(row.url, old.uri)
+})
+
+test('single audio and video uploads clamp byte progress independently of photos', () => {
+  assert.equal(uploadPercent(0, 100), 0)
+  assert.equal(uploadPercent(120, 200), 60)
+  assert.equal(uploadPercent(120, 2000), 6)
+  assert.equal(uploadPercent(210, 200), 100)
+  assert.equal(uploadPercent(100, 0), 0)
+})
+
+test('legacy edit rows resolve audio, video, posters and pictures without changing retained IDs', async () => {
+  const draft = edited()
+  const rows = [
+    { id: 'photo', mime: 'image/jpeg', url: '/api/media/photo' },
+    { id: 'voice', mime: 'audio/mp4', url: '' },
+    { id: 'video', mime: 'video/mp4', posterMediaId: 'poster', posterUrl: '/api/media/poster' }
+  ]
+  const calls = []
+  await resolveMedia(rows, true, async path => {
+    calls.push(path)
+    return 'https://media.test' + path
+  })
+  draft.load({ ...draft.original, type: 'voice', media: rows.slice(0, 2) })
+  assert.deepEqual(draft.retained.map(m => m.id), ['voice', 'photo'])
+  assert.equal(draft.retained[0].url, 'https://media.test/api/media/voice')
+  assert.equal(preview(draft.retained[1]), 'https://media.test/api/media/photo')
+  assert.equal(rows[2].url, 'https://media.test/api/media/video')
+  assert.equal(preview(rows[2]), 'https://media.test/api/media/poster')
+  assert.equal(calls.length, 4)
+  assert.equal(draft.body({}, 1, false).mediaIds, undefined)
 })

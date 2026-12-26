@@ -6,7 +6,7 @@
 | --- | --- |
 | ![手机时刻流](screens/phone.jpg) | ![左侧浏览，右侧保留未发布的文字](screens/editor.jpg) |
 
-[竖向折痕](screens/fold.jpg) · [悬停上下布局](screens/hover.jpg) · [平板深色详情](screens/tablet.jpg) · [助手](screens/assistant.jpg)。截图来自 DevEco Previewer，数据仅存在于临时工程。
+[竖向折痕](screens/fold.jpg) · [悬停上下布局](screens/hover.jpg) · [平板深色详情](screens/tablet.jpg) · [助手](screens/assistant.jpg) · [时光链](screens/chain.jpg)。截图来自 DevEco Previewer，数据仅存在于临时工程。
 
 ## 窗口与状态
 
@@ -27,16 +27,24 @@
 
 | 入口 | 已接入的行为 |
 | --- | --- |
-| [账号和我](entry/src/main/ets/pages/Account.ets) | 邮箱注册、登录、头像、昵称、修改密码、退出、跟随系统与浅深主题。更新走鸿蒙应用市场 |
-| [时刻流与搜索](entry/src/main/ets/timeline/Timeline.ets) | 链、标签、人物和地点筛选，事件与发布时间排序，分页、刷新、自然语言搜索、往年今日与月度回顾 |
-| [链和设置](entry/src/main/ets/chains/) | 选择官方模板、排序、外观、宝宝生日、行程、成员角色与转让、邀请、只读分享、标签、人物、处理任务、退出与删除 |
-| [模板视图](entry/src/main/ets/timeline/Views.ets) | 成长曲线、里程碑、足迹地图、心情与行程分章。地图服务不可用时可通过位置列表进入详情 |
-| [发布和编辑](entry/src/main/ets/compose/) | 文字、图片、视频、语音与附图，系统拍摄和选择器，图片压缩、视频封面、语音试听、日期与地点、人物、标签、结构化字段、换链与失败重试。大视频按分片读取 |
-| [时刻详情](entry/src/main/ets/timeline/Detail.ets) | 原图查看、相册或文件保存、音视频播放、转写、评论、表情、编辑与删除 |
+| [账号和我](entry/src/main/ets/pages/Account.ets) | 邮箱注册、登录、头像、昵称、修改密码、退出、跟随系统与浅深主题。发现新版后可选「稍后」，在「我」中再次查看。下载与安装交给[华为应用市场](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/store-updatemanager/) |
+| [时刻流与搜索](entry/src/main/ets/timeline/Timeline.ets) | 链、标签、人物和地点筛选，事件与发布时间排序，分页、刷新、自然语言搜索、那年今日与月度回顾。清除筛选保留排序，搜索翻页保留首屏摘要 |
+| [链和设置](entry/src/main/ets/chains/) | 选择官方模板、排序、外观、宝宝生日、行程、成员角色与转让、邀请、只读分享、标签、人物、处理任务、退出与删除。主理人可发送或吊销已过期的链接，发送不会延长有效期 |
+| [模板视图](entry/src/main/ets/timeline/Views.ets) | 链首页显示协作者头像，搜索常驻，视图切换栏吸顶。支持成长曲线、里程碑、足迹地图、心情与行程分章。地图服务不可用时可通过位置列表进入详情 |
+| [发布和编辑](entry/src/main/ets/compose/) | 文字、图片、视频、语音与附图，系统拍摄和选择器，图片压缩、视频封面、重录和试听、日期与地点、人物、标签、结构化字段、换链与失败重试。音视频显示单项上传进度，大视频分片读取，编辑时兼容旧媒体地址 |
+| [时刻详情](entry/src/main/ets/timeline/Detail.ets) | 原图查看、系统分享、相册或文件保存、语音暂停与进度定位、视频播放、转写、评论、表情、编辑与删除 |
 | [通知](entry/src/main/ets/pages/Inbox.ets) | 前台每 30 秒轮询，未读数、分页、单条和全部已读、目标跳转。延续 RN 的应用内通知范围，未增加系统推送 |
-| [问问时刻](entry/src/main/ets/pages/Assistant.ets) | 上下文提问、历史记录、新对话、删除、流式回答、停止、引用和导航。邀请页面不提供入口 |
+| [问问时刻](entry/src/main/ets/pages/Assistant.ets) | 上下文提问、历史记录、新对话、删除、流式回答、停止、引用和导航。重新打开会刷新所选对话，正在生成的回答会继续。邀请页面不提供入口 |
 
 [会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。登录凭据只交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。图标与配色取自 RN 和 `packages/icons`，变更后可用 `node scripts/resources.mjs` 重新生成资源与 Markdown 解析器副本。
+
+### 编辑时的数据保护
+
+- 手填地名优先。再次定位只更新坐标，较早返回的定位结果和照片位置不会覆盖已输入的名字。
+- 新建时刻只有选择时间或采用照片时间时才判断是否补记。停留在编辑器中超过 10 分钟不会自动变成补记。
+- 重录成功后才替换旧录音。重录失败、取消或被打断时保留上一次录音。录音和上传期间会拦截页面跳转。
+- 从助手查看关联内容时保留编辑实例。即使助手打开正在编辑的同一条时刻，返回后仍能继续编辑。
+- 服务端返回字段校验错误时，客户端按字段和已知错误码生成提示。分享原图时，接收方取得文件而非下载地址。应用在一小时后清理分享缓存，进程中断时在下次分享时补清。
 
 ## 构建与签名
 
@@ -65,14 +73,20 @@ node scripts/preview.mjs feed /tmp/moment-feed.jpg 320x680 360x780 720x800
 node scripts/preview.mjs fold /tmp/moment-fold.jpg 720x800
 node scripts/preview.mjs hover /tmp/moment-hover.jpg 420x800
 node scripts/preview.mjs resize /tmp/moment-resize.jpg
+node scripts/preview.mjs related /tmp/moment-related.jpg 360x780 840x780
+node scripts/preview.mjs chain /tmp/moment-chain.jpg 320x680 720x800 1200x860
+node scripts/preview.mjs search /tmp/moment-search.jpg 360x780
+node scripts/preview.mjs update /tmp/moment-update.jpg 320x680 840x820
 DARK=1 node scripts/preview.mjs detail /tmp/moment-tablet.jpg 1280x800
 ```
 
 `app` 使用原入口。其他预览在新的临时目录注入离线数据并重新编译，支持 `chains`、`settings`、`notifications`、`assistant` 和 `me` 等场景。连续缩放预览只给第一个编辑实例写入示例文字，窗口依次为 360、840、600、360 vp。检查四帧都能看见「还没发布 · 今天沿河走了四公里」。窄窗右侧为空白预览画布。
 
+`related` 模拟助手返回一条跳转事件，依次截图编辑页、助手、关联时刻和返回后的编辑页。检查首尾文字一致，第三张为关联详情。该预览使用离线事件，真实流式连接仍需联网测试。
+
 ### 真机验收
 
 - 用测试账号登录，核对跨端新增、编辑、权限、邀请、评论与通知。检查断网重试、刷新过期、改密登出和账号切换。
-- 拍照、录像、选图、录音、上传大视频和保存原图，检查系统授权与拒绝路径。核对位置、地图底图、分享面板和助手流式回答。
+- 拍照、录像、选图、录音、上传大视频和保存原图，检查系统授权与拒绝路径。重录时取消一次，再重录成功一次，确认试听与上传使用最新的有效录音。核对位置、地图底图、系统分享接收方能否打开原图、助手流式回答和应用市场更新。
 - 打开指定时刻并输入未发布文字，在外屏、内屏、分屏、旋转和悬停间切换。检查键盘、输入焦点、折痕、播放暂停、返回顺序和未发布文字。
 - 首版已完成 Debug 与 Release 未签名构建、离线测试和预览。上述设备、联网和华为服务环节留待签名后实测。

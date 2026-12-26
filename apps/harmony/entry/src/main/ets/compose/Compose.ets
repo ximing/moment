@@ -3,9 +3,10 @@ import { api, C, confirmAction, errorText, Header, Nav, toast } from '../core/Co
 import { Attachments } from './Attachments'
 import { Asset, locate, removeAsset } from './Capture'
 import { asLocal, Chain, ChainDetail, ChainDraft, Coords, Draft, Manifest, MediaRow, Member, Original,
-  Payload, Person, Tag } from './Draft'
+  matchesPerson, Payload, Person, Tag, uploadPercent } from './Draft'
 import { FormChip, TemplateForm } from './Fields'
 import { upload } from './Upload'
+import { resolveMedia } from '../timeline/TimelineModel'
 
 interface Tags { tags: Tag[] }
 interface Persons { persons: Person[] }
@@ -34,18 +35,15 @@ export struct ComposePage {
   @State private problem: string = ''
   @State private dictionaryError: boolean = false
   @State private busy: string = ''
-  @State private positionBusy: boolean = false
   @State private current: string = ''
   @State private percent: number = -1
   @State private open: string = ''
   private alive: boolean = false
   private dirty: boolean = false
   private prompting: boolean = false
-  private locationVersion: number = 0
-  private fromDevice: boolean = false
   private optionsVersion: number = 0
   private session: number = 0
-  private guard: () => boolean = () => this.intercept()
+  private guard: (retaining?: boolean) => boolean = (retaining?: boolean) => this.intercept(retaining)
 
   aboutToAppear(): void {
     this.alive = true
@@ -68,21 +66,20 @@ export struct ComposePage {
     this.recordingOrVideo = undefined
   }
 
-  private intercept(): boolean {
+  private intercept(retaining: boolean = false): boolean {
     if (this.busy || this.recording) {
       toast(this.recording ? '请先结束录音' : this.busy)
       return true
     }
-    if (!this.dirty || Nav.stack[Nav.stack.length - 1].page !== 'compose') return false
-    if (!this.prompting) {
-      this.prompting = true
-      confirmAction('放弃这次编辑？', '尚未保存的文字和附件会一起移除。', '放弃').then((leave: boolean) => {
-        this.prompting = false
-        if (!leave || !this.alive) return
-        this.dirty = false
-        Nav.back()
-      })
-    }
+    if (this.prompting) return true
+    if (retaining || (!this.dirty && !this.draft.placeTouched) || Nav.stack[Nav.stack.length - 1].page !== 'compose') return false
+    this.prompting = true
+    confirmAction('放弃这次编辑？', '尚未保存的文字和附件会一起移除。', '放弃').then((leave: boolean) => {
+      this.prompting = false
+      if (!leave || !this.alive) return
+      this.dirty = false
+      Nav.back()
+    })
     return true
   }
 
@@ -92,7 +89,13 @@ export struct ComposePage {
     try {
       const all = await api.get<Chain[]>('/api/chains')
       const edit = this.extra ? await api.get<Original>('/api/moments/' + this.extra) : undefined
-      if (!this.alive) return
+      if (edit) {
+        await resolveMedia(edit.media, true, async (path: string) => {
+          if (!this.alive || this.session !== api.epoch) return ''
+          return api.get<string>(path)
+        })
+      }
+      if (!this.alive || this.session !== api.epoch) return
       this.choices = all.filter((c: Chain) => c.myRole === 'editor' || c.myRole === 'owner' || c.id === edit?.chainId)
       if (!this.choices.length) return
       if (edit) this.draft.load(edit)
@@ -143,9 +146,13 @@ export struct ComposePage {
   }
 
   private async changeType(next: string): Promise<void> {
-    if (this.busy || this.recording || this.extra || this.draft.type === next) return
-    if ((this.photos.length || this.recordingOrVideo) &&
-      !await confirmAction('切换记录类型？', '文字会保留，已选的附件将被移除。', '切换')) return
+    if (this.busy || this.recording || this.prompting || this.extra || this.draft.type === next) return
+    if (this.photos.length || this.recordingOrVideo) {
+      this.prompting = true
+      const discard = await confirmAction('切换记录类型？', '文字会保留，已选的附件将被移除。', '切换')
+      this.prompting = false
+      if (!discard || !this.alive) return
+    }
     this.clearMedia()
     this.draft.type = next
   }
@@ -178,7 +185,7 @@ export struct ComposePage {
   private async addPerson(name: string, uid?: string): Promise<void> {
     if (this.busy || !name) return
     const list = this.persons.concat(this.selection.people)
-    let match = list.find((p: Person) => uid ? p.userId === uid : p.name === name)
+    let match = list.find((p: Person) => uid ? p.userId === uid : p.name.toLowerCase() === name.toLowerCase())
     if (!match && this.selection.people.length >= 20) {
       toast('每条时刻最多关联 20 位人物')
       return
@@ -200,64 +207,34 @@ export struct ComposePage {
     }
   }
 
-  private async setPosition(coords: Coords, device: boolean): Promise<void> {
-    const version = ++this.locationVersion
-    this.draft.coords = coords
-    this.draft.placeName = ''
-    this.fromDevice = device
-    this.positionBusy = true
-    try {
-      const result = await api.post<Address>('/api/geocode/reverse', coords)
-      if (this.alive && this.locationVersion === version && result.name) this.draft.placeName = result.name
-    } catch {
-      // Keep coordinates even if reverse geocoding is unavailable.
-    } finally {
-      if (this.locationVersion === version) this.positionBusy = false
-    }
+  private async address(coords: Coords): Promise<string | null> {
+    if (!this.alive || this.session !== api.epoch) return null
+    return (await api.post<Address>('/api/geocode/reverse', coords)).name
   }
 
   private async devicePlace(ask: boolean): Promise<void> {
-    const version = ++this.locationVersion
-    this.positionBusy = true
     try {
-      const coords = await locate(ask)
-      if (this.alive && this.locationVersion === version) {
-        if (ask) {
-          this.dirty = true
-          this.draft.placeTouched = true
-        }
-        await this.setPosition(coords, true)
-      }
+      const changed = await this.draft.position(ask ? 'tap' : 'auto', () => locate(ask),
+        (point: Coords) => this.address(point))
+      if (ask && changed && this.alive) this.dirty = true
     } catch (e) {
       if (ask && this.alive) toast(errorText(e as Error))
-    } finally {
-      if (this.locationVersion === version) this.positionBusy = false
     }
-  }
-
-  private touchPlace(): void {
-    this.dirty = true
-    this.draft.placeTouched = true
-    this.locationVersion++
-    this.positionBusy = false
-    this.fromDevice = false
   }
 
   private mediaChanged(items: Asset[]): void {
     this.dirty = true
     this.draft.mediaTouched = true
-    if (!this.extra && !this.draft.timeTouched) {
-      const wall = items.find((item: Asset) => item.wall !== undefined)?.wall
-      if (wall !== undefined) this.draft.wall = wall
-    }
-    if (this.draft.placeTouched || (!this.fromDevice && (this.draft.coords || this.draft.placeName))) return
+    const wall = items.find((item: Asset) => item.wall !== undefined)?.wall
+    if (wall !== undefined) this.draft.setWall(wall, false)
     const point = items.find((item: Asset) => !!item.coords)?.coords
-    if (point) this.setPosition(point, false)
+    if (point) {
+      this.draft.position('photo', () => Promise.resolve(point), (coords: Coords) => this.address(coords))
+    }
   }
 
   private setWall(wall: number): void {
-    this.draft.wall = wall
-    this.draft.timeTouched = true
+    this.draft.setWall(wall, true)
     this.dirty = true
   }
 
@@ -294,9 +271,10 @@ export struct ComposePage {
       this.current = item.uri
       this.percent = 0
       ids.push(await upload(item, ids.length, (loaded: number) => {
-        this.percent = Math.floor(loaded * 100 / item.size)
-        this.busy = '上传 ' + Math.floor((done + loaded) * 100 / total) + '%'
+        this.percent = Math.max(this.percent, uploadPercent(loaded, item.size))
+        this.busy = '上传 ' + uploadPercent(done + loaded, total) + '%'
       }))
+      this.percent = 100
       done += item.size
     }
     body['mediaIds'] = ids
@@ -389,11 +367,11 @@ export struct ComposePage {
           .enabled(!!this.search.trim()).onClick(() => { this.addPerson(this.search.trim()) })
       }
       Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        ForEach(this.members.filter((m: Member) => m.nickname.includes(this.search.trim())), (m: Member) => {
+        ForEach(this.members.filter((m: Member) => matchesPerson(m.nickname, this.search)), (m: Member) => {
           FormChip({ label: m.nickname + ' · 成员', selected: this.selection.people.some((p: Person) => p.userId === m.userId),
             tap: () => { this.addPerson(m.nickname, m.userId) } })
         }, (m: Member) => m.userId)
-        ForEach(this.persons.filter((p: Person) => p.name.includes(this.search.trim()) &&
+        ForEach(this.persons.filter((p: Person) => matchesPerson(p.name, this.search) &&
           !this.members.some((m: Member) => m.userId === p.userId)), (p: Person) => {
           FormChip({ label: p.name, selected: this.selected(p.id), tap: () => { this.togglePerson(p) } })
         }, (p: Person) => p.id)
@@ -430,14 +408,14 @@ export struct ComposePage {
     Row({ space: 6 }) {
       TextInput({ text: this.draft.placeName, placeholder: '在哪里' }).layoutWeight(1).height(46)
         .backgroundColor(C.fieldBg).maxLength(255).fontColor(C.ink).placeholderColor(C.muted)
-        .onChange((text: string) => { this.touchPlace(); this.draft.placeName = text })
-      FormChip({ label: this.positionBusy ? '定位中…' : '定位', tap: () => {
-        if (!this.positionBusy) this.devicePlace(true)
+        .onChange((text: string) => { this.dirty = true; this.draft.setPlaceName(text) })
+      FormChip({ label: this.draft.positionBusy ? '定位中…' : '定位', tap: () => {
+        if (!this.draft.positionBusy) this.devicePlace(true)
       } })
     }
     if (this.draft.coords) {
       FormChip({ label: this.draft.coords.lat.toFixed(4) + ', ' + this.draft.coords.lng.toFixed(4) + '  ×',
-        tap: () => { this.touchPlace(); this.draft.coords = undefined } })
+        tap: () => { this.dirty = true; this.draft.removeCoords() } })
     }
     this.personPicker()
     Divider().color(C.line)

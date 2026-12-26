@@ -1,3 +1,5 @@
+import type { MediaItem } from '../timeline/TimelineModel'
+
 // Wire shapes are the subset of packages/dto used in the editor. Keep omitted fields
 // distinct from null in PATCH so we don't convert AI people or EXIF places to manual.
 export interface Chain { id: string; name: string; template: string; myRole: string }
@@ -6,7 +8,7 @@ export interface Person extends Tag { userId?: string | null; source?: string }
 export interface Member { userId: string; nickname: string }
 export interface Coords { lat: number; lng: number }
 export interface Place { lat?: number | null; lng?: number | null; name?: string | null }
-export interface MediaRow { id: string; mime: string; url: string; derivedUrl?: string; posterUrl?: string }
+export type MediaRow = MediaItem
 export interface Field { key: string; label: string; type: string; options?: string[] }
 export interface Property { type?: string; enum?: string[] }
 interface Schema { properties?: Record<string, Property> }
@@ -144,13 +146,43 @@ function summary(data: Payload, manifest: Manifest): string {
   return ''
 }
 
+export function matchesPerson(name: string, query: string): boolean {
+  return name.toLowerCase().includes(query.trim().toLowerCase())
+}
+
+export function uploadPercent(bytes: number, total: number): number {
+  return total > 0 ? Math.min(100, Math.max(0, Math.floor(bytes * 100 / total))) : 0
+}
+
+export function recordingItem(uri: string, mime: string, seconds: number): MediaRow {
+  return { id: uri, url: uri, mime: mime, duration: seconds, width: null, height: null,
+    posterUrl: null, posterMediaId: null, derivedUrl: null, posterDerivedUrl: null }
+}
+
+// The existing file is kept until a complete replacement is available. A late
+// finish after leaving the editor owns only its newly created file.
+export function settleRecording<T>(previous: T | undefined, next: T | undefined, active: boolean,
+  discard: (take: T) => void): T | undefined {
+  if (!next) return previous
+  if (!active) {
+    discard(next)
+    return previous
+  }
+  if (previous && previous !== next) discard(previous)
+  return next
+}
+
 export class Draft {
   original?: Original
   chainId: string = ''
   type: string = 'text'
   content: string = ''
   wall: number = asWall(new Date())
-  timeTouched: boolean = false
+  private timeTouched: boolean = false
+  private backdated: boolean = false
+  private locationVersion: number = 0
+  private placeSource: string = ''
+  positionBusy: boolean = false
   placeName: string = ''
   coords?: Coords
   placeTouched: boolean = false
@@ -167,6 +199,8 @@ export class Draft {
     this.content = m.content
     this.wall = wallTime(m)
     this.placeName = m.place?.name ?? ''
+    this.placeSource = this.placeName.trim() ? 'manual' : ''
+    this.coords = undefined
     if (m.place && m.place.lat != null && m.place.lng != null) this.coords = { lat: m.place.lat, lng: m.place.lng }
     this.retained = m.type === 'voice'
       ? m.media.filter((item: MediaRow) => item.mime.startsWith('audio/'))
@@ -188,10 +222,64 @@ export class Draft {
     return this.original?.happenedTzOffset ?? asLocal(this.wall).getTimezoneOffset()
   }
 
+  // Creation classifies the time when selected. Leaving a draft open or waiting
+  // for an upload must not turn an ordinary moment into a backfill.
+  setWall(wall: number, manual: boolean): void {
+    if (!manual && (this.original || this.timeTouched)) return
+    this.wall = wall
+    if (manual) this.timeTouched = true
+    if (!this.original) this.backdated = Date.now() - asLocal(wall).getTime() > 600000
+  }
+
   backfill(): boolean {
+    if (!this.original) return this.backdated
     if (this.original && this.wall === wallTime(this.original)) return this.original.isBackfill
     const delta = Date.now() - this.wall - this.offset() * 60000
-    return this.original ? Math.abs(delta) > 300000 : delta > 600000
+    return Math.abs(delta) > 300000
+  }
+
+  setPlaceName(name: string): void {
+    this.locationVersion++
+    this.positionBusy = false
+    this.placeName = name
+    this.placeSource = name.trim() ? 'manual' : ''
+    this.placeTouched = true
+  }
+
+  removeCoords(): void {
+    this.setPlaceName(this.placeName)
+    this.coords = undefined
+  }
+
+  // Text and coordinates are independent. A tapped location may change the
+  // coordinates of a named place, but only generated names can be overwritten.
+  async position(source: string, acquire: () => Promise<Coords>,
+    reverse: (coords: Coords) => Promise<string | null>): Promise<boolean> {
+    if (source !== 'tap') {
+      if (this.placeTouched || this.placeSource === 'manual') return false
+      if ((this.coords || this.placeName.trim()) && !(source === 'photo' && this.placeSource === 'auto')) return false
+    }
+    const version = ++this.locationVersion
+    this.positionBusy = true
+    try {
+      const point = await acquire()
+      if (version !== this.locationVersion) return false
+      this.coords = point
+      if (source === 'tap') this.placeTouched = true
+      if (this.placeSource !== 'manual') {
+        this.placeSource = source
+        this.placeName = ''
+        try {
+          const name = await reverse(point)
+          if (version === this.locationVersion && name) this.placeName = name
+        } catch {
+          // Coordinates remain useful if reverse geocoding is unavailable.
+        }
+      }
+      return true
+    } finally {
+      if (version === this.locationVersion) this.positionBusy = false
+    }
   }
 
   place(): Place | null {

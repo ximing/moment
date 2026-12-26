@@ -1,5 +1,5 @@
 import { C, Header, Nav, api, toast, errorText, confirmAction, context } from '../core/Core'
-import { Message, Thread, Reference, Frame } from '../core/Model'
+import { Message, Thread, Reference, Frame, readConversation } from '../core/Model'
 import { Turn } from '../core/Stream'
 import { pieces, Piece } from '../core/MessageText'
 import { RequestError } from '../core/Session'
@@ -13,6 +13,7 @@ const path = '/api/agent/threads'
 
 @Component
 export struct Assistant {
+  @Prop @Watch('reopen') visit: number = 0
   @Prop routeId: string = ''
   @Prop extra: string = ''
   @State threads: Thread[] = []
@@ -28,7 +29,15 @@ export struct Assistant {
   private generation: number = 0
   private serial: number = 0
 
-  aboutToAppear(): void { this.load() }
+  aboutToAppear(): void { this.reopen() }
+
+  private reopen(): void {
+    this.history = false
+    if (this.messages.length) this.bottom()
+    // A turn continues while the sheet is hidden. Do not invalidate its callbacks.
+    if (!this.busy) this.load()
+  }
+
   aboutToDisappear(): void {
     this.generation++
     this.turn?.cancel()
@@ -48,11 +57,20 @@ export struct Assistant {
   }
 
   private async load(): Promise<void> {
+    if (this.busy) return
     const gen = ++this.generation
+    const current = (): boolean => gen === this.generation
+    this.problem = ''
     try {
-      const result = await api.get<ListResult>(path)
-      if (gen === this.generation) this.threads = result.threads
-    } catch (e) { if (gen === this.generation) this.fail(e as Error) }
+      const data = await readConversation(this.selected,
+        async (): Promise<Thread[]> => (await api.get<ListResult>(path)).threads,
+        async (key: string): Promise<Message[]> => (await api.get<Detail>(path + '/' + key)).messages, current)
+      if (!data || !current()) return
+      this.threads = data.threads
+      this.selected = data.selected
+      this.messages = data.messages
+      if (!this.history && data.messages.length) this.bottom()
+    } catch (e) { if (current()) this.fail(e as Error) }
   }
 
   private async select(key: string): Promise<void> {
@@ -76,6 +94,7 @@ export struct Assistant {
     if (this.busy || !await confirmAction('删除对话','这条对话将无法恢复。')) return
     try {
       await api.delete<void>(path + '/' + key)
+      if (this.history && !this.busy) this.generation++
       this.threads = this.threads.filter((t: Thread) => t.id !== key)
       if (this.selected === key) this.select('')
     } catch (e) { this.fail(e as Error) }
@@ -84,7 +103,7 @@ export struct Assistant {
   private async link(part: Piece): Promise<void> {
     if (!part.kind || !part.target) return
     if (part.kind !== 'http') {
-      Nav.open(part.kind,part.target,part.period || '')
+      Nav.openRelated(part.kind,part.target,part.period || '')
       return
     }
     try { await context().openLink(part.target) } catch { toast('无法打开这个链接') }
@@ -95,10 +114,9 @@ export struct Assistant {
     if (frame.event === 'status') {
       this.phase = d.phase === 'thinking' ? '正在想…' : '正在检索…'
     } else if (frame.event === 'navigate') {
-      if (Nav.stack[Nav.stack.length-1].page === 'compose') { toast('请先保存这条时刻，再打开关联内容'); return }
-      if (d.target === 'moment' && d.momentId) Nav.open('moment',d.momentId)
-      if (d.target === 'chain' && d.chainId) Nav.open('chain',d.chainId)
-      if (d.target === 'recap' && d.chainId && d.period) Nav.open('recap',d.chainId,d.period)
+      if (d.target === 'moment' && d.momentId) Nav.openRelated('moment',d.momentId)
+      if (d.target === 'chain' && d.chainId) Nav.openRelated('chain',d.chainId)
+      if (d.target === 'recap' && d.chainId && d.period) Nav.openRelated('recap',d.chainId,d.period)
     } else if (frame.event === 'error') {
       this.problem = '助手暂时没有回答，请稍后重试'
     } else {
@@ -178,7 +196,7 @@ export struct Assistant {
         ForEach(m.moments,(r: Reference) => {
           Text(r.happenedAt.slice(0,10) + '   ' + (r.content || '查看时刻') + '  ›')
             .maxLines(3).fontSize(14).fontColor(C.tag).padding(12).backgroundColor(C.fieldBg).borderRadius(12)
-            .textOverflow({overflow: TextOverflow.Ellipsis}).width('100%').onClick(() => Nav.open('moment',r.id))
+            .textOverflow({overflow: TextOverflow.Ellipsis}).width('100%').onClick(() => Nav.openRelated('moment',r.id))
         })
       } else {
         Text(m.content).fontSize(16).lineHeight(24).fontColor(C.selectFg).copyOption(CopyOptions.InApp)
@@ -194,14 +212,23 @@ export struct Assistant {
       .onClick(() => { this.draft = label; this.send() })
   }
 
+  private title(): string {
+    if (this.history) return '历史对话'
+    if (!this.selected) return '问问时刻'
+    return this.threads.find((t: Thread) => t.id === this.selected)?.title || '新的对话'
+  }
+
   build() {
     Column({space: 8}) {
-      Header({title: '问问时刻',showAssistant: false,action: this.history ? '返回对话' : '历史',onAction: () => {
-        if (!this.busy) { this.history = !this.history; if (this.history) this.load() }
-      }})
+      Header({title: this.title(),showAssistant: false,secondary: this.busy || this.history || !this.selected ? '' : '新对话',
+        onSecondary: () => { this.select('') },action: this.history ? '返回对话' : '历史',onAction: () => {
+          this.history = !this.history
+          if (this.history) this.load()
+          else this.bottom()
+        }})
       if (this.problem) { Text(this.problem).fontColor(C.danger).fontSize(14).padding(8) }
       if (this.history) {
-        Button('＋ 新对话').height(44).fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.select(''))
+        Button('＋ 新对话').enabled(!this.busy).height(44).fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.select(''))
         List({space: 6}) {
           ForEach(this.threads,(t: Thread) => {
             ListItem() {
@@ -210,7 +237,7 @@ export struct Assistant {
                   .fontColor(C.ink).padding(14).onClick(() => this.select(t.id))
                 Button('删除').backgroundColor(Color.Transparent).fontSize(14).height(44).fontColor(C.danger)
                   .onClick(() => this.remove(t.id))
-              }.width('100%').backgroundColor(t.id === this.selected ? C.date : C.surface).borderRadius(14)
+              }.width('100%').enabled(!this.busy).backgroundColor(t.id === this.selected ? C.date : C.surface).borderRadius(14)
             }
           })
         }.layoutWeight(1).padding(12)

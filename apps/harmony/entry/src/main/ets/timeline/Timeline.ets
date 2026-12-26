@@ -1,10 +1,11 @@
 import { C, api, Nav, Header, errorText } from '../core/Core'
 import {
-  Chain, describeSearch, Filter, localTime, Memories, MemoryGroup, Moment, MomentList, Named,
-  Recap, Recaps, TagList, ViewDef
+  Chain, Filter, localTime, Memories, MemoryGroup, Moment, MomentList, Named,
+  Recap, Recaps, recapLabel, searchSummary, TagList, ViewDef
 } from './TimelineModel'
 import { Feedback, MomentCard, resolveCards } from './Cards'
-import { ChainMark } from '../chains/Identity'
+import { ChainMark, MemberMark, swatch } from '../chains/Identity'
+import { fallbackColor, Member } from '../chains/ChainModel'
 import { AggregatePane } from './Views'
 export { MomentPage } from './Detail'
 export { MemoriesPage, RecapPage } from './Review'
@@ -55,6 +56,32 @@ struct FilterPill {
 }
 
 @Component
+struct ChainFilter {
+  @Prop item: Chain
+  @Prop selected: boolean
+  tap: () => void = () => {}
+
+  build() {
+    Row({ space: 7 }) {
+      if (this.item.avatarUrl) {
+        Image(this.item.avatarUrl).width(28).height(28).borderRadius(14).objectFit(ImageFit.Cover)
+      } else {
+        Stack() {
+          if (this.item.icon) {
+            Text(this.item.icon).fontSize(16)
+          }
+        }.width(this.item.icon ? 28 : 12).height(this.item.icon ? 28 : 12).borderRadius(14)
+          .backgroundColor(swatch(this.item.color || fallbackColor(this.item.id)))
+      }
+      Text(this.item.name).fontSize(14).fontColor(this.selected ? C.bg : C.ink)
+        .constraintSize({ maxWidth: 156 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.height(44).padding({ left: 10, right: 14 }).borderRadius(22).backgroundColor(this.selected ? C.ink : C.surface)
+      .border({ width: 1, color: this.selected ? C.ink : C.line }).onClick(() => this.tap())
+      .accessibilityText(this.item.name + (this.selected ? '，已选中' : ''))
+  }
+}
+
+@Component
 struct Timeline {
   @Prop mode: string
   @Prop routeId: string = ''
@@ -73,24 +100,23 @@ struct Timeline {
   @State loadingMore: boolean = false
   @State error: string = ''
   @State metadataError: string = ''
-  @State chainId: string = ''
-  @State tagId: string = ''
+  @State criteria: Filter = new Filter()
   @State person: Named | undefined = undefined
-  @State place: string = ''
-  @State published: boolean = false
   @State draft: string = ''
   @State query: string = ''
   @State parsed: string = ''
   @State memoryLabel: string = ''
-  @State latest: string = ''
+  @State latest: Recap | undefined = undefined
+  @State failedCover: string = ''
   private today: string = localTime(new Date().toISOString()).slice(0, 10)
   private gen: number = 0
   private metaGen: number = 0
   private tagGen: number = 0
   private scroller: Scroller = new Scroller()
+  private focused: boolean = false
 
   aboutToAppear(): void {
-    this.chainId = this.routeId
+    this.criteria.chainId = this.routeId
     this.reload()
   }
 
@@ -135,7 +161,7 @@ struct Timeline {
     } else if (this.mode === 'chain') {
       api.get<Recaps>('/api/chains/' + this.routeId + '/recaps').then((data: Recaps) => {
         if (gen === this.metaGen) {
-          this.latest = data.recaps.find((r: Recap) => r.status === 'ready' || r.status === 'degraded')?.period ?? ''
+          this.latest = data.recaps[0]
         }
       }).catch(() => {})
     }
@@ -143,13 +169,14 @@ struct Timeline {
       if (this.routeId) {
         const detail = await api.get<Chain>('/api/chains/' + this.routeId)
         if (gen !== this.metaGen) return
+        this.failedCover = ''
         this.chain = detail
         this.views = (detail.templateManifest?.views ?? []).filter((v: ViewDef) => tabKey(v) !== 'timeline')
       } else if (this.mode === 'feed') {
         const all = await api.get<Chain[]>('/api/chains')
         if (gen !== this.metaGen) return
         this.chains = all
-        if (this.chainId && !all.some((c: Chain) => c.id === this.chainId)) this.selectChain('')
+        if (this.criteria.chainId && !all.some((c: Chain) => c.id === this.criteria.chainId)) this.selectChain('')
       }
     } catch (err) {
       if (gen === this.metaGen) {
@@ -162,13 +189,13 @@ struct Timeline {
   private async loadTags(): Promise<void> {
     const gen = ++this.tagGen
     this.tags = []
-    if (!this.chainId) return
+    if (!this.criteria.chainId) return
     try {
-      const data = await api.get<TagList>('/api/chains/' + this.chainId + '/tags')
+      const data = await api.get<TagList>('/api/chains/' + this.criteria.chainId + '/tags')
       if (gen !== this.tagGen) return
       this.tags = data.tags
-      if (this.tagId && !this.tags.some((tag: Named) => tag.id === this.tagId)) {
-        this.tagId = ''
+      if (this.criteria.tagId && !this.tags.some((tag: Named) => tag.id === this.criteria.tagId)) {
+        this.criteria.tagId = ''
         this.loadPage()
       }
     } catch (err) {
@@ -186,12 +213,8 @@ struct Timeline {
       this.cursor = ''
       this.parsed = ''
     }
-    const filter = new Filter()
-    filter.chainId = this.chainId
-    filter.tagId = this.tagId
-    filter.published = this.published
+    const filter = this.criteria
     filter.personId = this.person?.id ?? ''
-    filter.place = this.place
     filter.cursor = this.cursor
     try {
       if (this.mode === 'search' && !this.query) {
@@ -208,7 +231,7 @@ struct Timeline {
       if (!more) this.pageVersion++
       this.posts = more ? this.posts.concat(batch) : batch
       this.cursor = page.nextCursor ?? ''
-      this.parsed = describeSearch(page.parsed)
+      if (this.mode === 'search') this.parsed = searchSummary(this.parsed, more, page.parsed)
     } catch (err) {
       if (gen === this.gen) {
         this.error = errorText(err as Error)
@@ -224,8 +247,8 @@ struct Timeline {
   }
 
   private selectChain(id: string): void {
-    this.chainId = id
-    this.tagId = ''
+    this.criteria.chainId = id
+    this.criteria.tagId = ''
     this.person = undefined
     this.loadTags()
     this.restart()
@@ -243,19 +266,15 @@ struct Timeline {
   }
 
   private resetFilters(): void {
-    this.place = ''
+    this.criteria.clear(this.mode !== 'feed')
     this.person = undefined
-    if (this.mode === 'feed') {
-      this.published = false
-      this.selectChain('')
-    } else {
-      this.restart()
-    }
+    if (this.mode === 'feed') this.loadTags()
+    this.restart()
   }
 
   private writeTarget(): string {
-    if (!this.chainId || this.mode === 'chain') return this.chainId
-    return this.chains.some((c: Chain) => c.id === this.chainId && writable(c)) ? this.chainId : ''
+    if (!this.criteria.chainId || this.mode === 'chain') return this.criteria.chainId
+    return this.chains.some((c: Chain) => c.id === this.criteria.chainId && writable(c)) ? this.criteria.chainId : ''
   }
 
   private canWrite(): boolean {
@@ -275,13 +294,13 @@ struct Timeline {
   selectTags() {
     Scroll() {
       Row({ space: 8 }) {
-        FilterPill({ label: '全部标签', selected: !this.tagId, tap: () => {
-          this.tagId = ''
+        FilterPill({ label: '全部标签', selected: !this.criteria.tagId, tap: () => {
+          this.criteria.tagId = ''
           this.restart()
         } })
         ForEach(this.tags, (tag: Named) => {
-          FilterPill({ label: '#' + tag.name, selected: tag.id === this.tagId, tap: () => {
-            this.tagId = tag.id
+          FilterPill({ label: '#' + tag.name, selected: tag.id === this.criteria.tagId, tap: () => {
+            this.criteria.tagId = tag.id
             this.restart()
           } })
         }, (tag: Named) => tag.id + tag.name)
@@ -293,10 +312,10 @@ struct Timeline {
   feedFilters() {
     Scroll() {
       Row({ space: 8 }) {
-        FilterPill({ label: '全部', selected: !this.chainId, tap: () => this.selectChain('') })
+        FilterPill({ label: '全部', selected: !this.criteria.chainId, tap: () => this.selectChain('') })
         ForEach(this.chains, (c: Chain) => {
-          FilterPill({ label: (c.icon ? c.icon + ' ' : '') + c.name, selected: this.chainId === c.id, tap: () => this.selectChain(c.id) })
-        }, (c: Chain) => c.id + c.name + c.icon)
+          ChainFilter({ item: c, selected: this.criteria.chainId === c.id, tap: () => this.selectChain(c.id) })
+        }, (c: Chain) => c.id + c.name + c.icon + c.color + c.avatarUrl)
       }
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
     if (this.memoryLabel) {
@@ -309,8 +328,11 @@ struct Timeline {
 
   @Builder
   chainIntro() {
-    if (this.chain!.coverUrl) {
-      Image(this.chain!.coverUrl).objectFit(ImageFit.Cover).width('100%').aspectRatio(2.4).borderRadius(20)
+    if (this.chain!.coverUrl && this.chain!.coverUrl !== this.failedCover) {
+      ForEach([this.chain!.coverUrl!], (url: string) => {
+        Image(url).objectFit(ImageFit.Cover).width('100%').aspectRatio(2.4).borderRadius(20)
+          .onError(() => { this.failedCover = url })
+      }, (url: string) => url)
     }
     Row({ space: 10 }) {
       ChainMark({ chainId: this.chain!.id, color: this.chain!.color ?? '', icon: this.chain!.icon ?? '',
@@ -320,14 +342,22 @@ struct Timeline {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.chain!.memberCount + ' 位成员  ›').fontSize(13).fontColor(C.muted)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text('助手').fontColor(C.focus).fontSize(14).height(44).width(44).textAlign(TextAlign.Center)
-        .onClick(() => Nav.open('assistant', this.chain!.id))
-      Button('搜索').height(44).fontSize(14).fontColor(C.ink).backgroundColor(C.surface)
-        .onClick(() => Nav.open('search', this.chain!.id))
+      Row() {
+        ForEach((this.chain!.membersPreview ?? []).slice(0, 4), (member: Member, i: number) => {
+          MemberMark({ member: member, diameter: 28 })
+            .margin({ left: i === 0 ? 0 : -8 }).zIndex(4 - i)
+        }, (member: Member) => member.userId + member.nickname + member.avatarUrl)
+      }.height(44).accessibilityText(this.chain!.memberCount + ' 位协作人')
     }.width('100%').onClick(() => Nav.open('settings', this.chain!.id, 'members'))
-    if (this.latest) {
-      this.banner(() => this.latest + '  月度回顾', () => Nav.open('recap', this.routeId, this.latest))
+    if (recapLabel(this.latest)) {
+      this.banner(() => recapLabel(this.latest), () => {
+        if (this.latest) Nav.open('recap', this.routeId, this.latest.period)
+      })
     }
+  }
+
+  @Builder
+  templateTabs() {
     if (this.views.length) {
       Scroll() {
         Row({ space: 8 }) {
@@ -337,6 +367,7 @@ struct Timeline {
           }, (v: ViewDef) => tabKey(v))
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+        .backgroundColor(C.bg).padding({ top: 4, bottom: 8 })
     }
   }
 
@@ -354,7 +385,7 @@ struct Timeline {
       if (this.parsed) {
         Text(this.parsed).fontSize(14).fontColor(C.muted)
       }
-      if ((this.person || this.place) && (this.view === 'timeline' || this.view === 'trips')) {
+      if ((this.person || this.criteria.place) && (this.view === 'timeline' || this.view === 'trips')) {
         Flex({ wrap: FlexWrap.Wrap }) {
           if (this.person) {
             FilterPill({ label: this.person!.name + ' ×', selected: true, tap: () => {
@@ -362,9 +393,9 @@ struct Timeline {
               this.restart()
             } })
           }
-          if (this.place) {
-            FilterPill({ label: this.place + ' ×', selected: true, tap: () => {
-              this.place = ''
+          if (this.criteria.place) {
+            FilterPill({ label: this.criteria.place + ' ×', selected: true, tap: () => {
+              this.criteria.place = ''
               this.restart()
             } })
           }
@@ -377,7 +408,7 @@ struct Timeline {
   empty() {
     if (this.mode === 'search' && !this.query) {
       Feedback({ message: '试试输入人物、地点或日期\n比如「去年夏天在海边」' })
-    } else if (this.person || this.place || this.tagId || (this.mode === 'feed' && !!this.chainId)) {
+    } else if (this.person || this.criteria.place || this.criteria.tagId || (this.mode === 'feed' && !!this.criteria.chainId)) {
       Feedback({ message: '没有符合条件的时刻', button: '清除筛选', action: () => this.resetFilters() })
     } else if (this.mode === 'feed' && !this.chains.length && !this.metadataError) {
       Feedback({ message: '建第一条时光链，比如「宝宝成长」', button: '开一条新的链',
@@ -388,18 +419,25 @@ struct Timeline {
   }
 
   @Builder
+  navButton(resource: Resource, label: string, action: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      Image(resource).width(22).height(22)
+    }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText(label).onClick(() => action())
+  }
+
+  @Builder
   navigation() {
     if (this.mode === 'feed') {
       Row({ space: 8 }) {
         Text('时刻流').fontSize(22).fontWeight(FontWeight.Bold).fontColor(C.ink)
           .layoutWeight(1).maxLines(1).minFontSize(15).maxFontSize(22)
-        Text(this.published ? '按发布时间 ⇅' : '按发生时间 ⇅').fontColor(C.muted).fontSize(13).height(44)
+        Text(this.criteria.published ? '按发布时间 ⇅' : '按发生时间 ⇅').fontColor(C.muted).fontSize(13).height(44)
           .onClick(() => {
-            this.published = !this.published
+            this.criteria.published = !this.criteria.published
             this.restart()
           })
         Text('助手').fontColor(C.focus).fontSize(14).height(44).width(44).textAlign(TextAlign.Center)
-          .onClick(() => Nav.open('assistant', this.chainId))
+          .onClick(() => Nav.open('assistant', this.criteria.chainId))
         Button({ type: ButtonType.Circle }) {
           Image($r('app.media.nav_search')).width(21).height(21)
         }.width(44).height(44).backgroundColor(C.surface).accessibilityText('搜索时刻').onClick(() => Nav.open('search'))
@@ -409,6 +447,12 @@ struct Timeline {
       Row({ space: 8 }) {
         TextInput({ text: this.draft, placeholder: this.routeId ? '搜索这条链的时刻' : '搜索全部时刻' })
           .backgroundColor(C.surface).fontColor(C.ink).placeholderColor(C.muted).layoutWeight(1).height(44)
+          .id('moment-search-' + this.routeId).defaultFocus(true).enableKeyboardOnFocus(true)
+          .onAreaChange((_old: Area, area: Area) => {
+            if (this.focused || Number(area.width) <= 0) return
+            this.focused = true
+            try { this.getUIContext().getFocusController().requestFocus('moment-search-' + this.routeId) } catch {}
+          })
           .maxLength(500).enterKeyType(EnterKeyType.Search).cancelButton({ style: CancelButtonStyle.INPUT })
           .onChange((s: string) => {
             this.draft = s
@@ -418,7 +462,54 @@ struct Timeline {
           .enabled(!!this.draft.trim()).onClick(() => this.search())
       }.width('100%').padding({ left: 12, right: 12, bottom: 8 })
     } else {
-      Header({ title: this.chain?.name ?? '时光链', showAssistant: false, action: '设置', onAction: () => Nav.open('settings', this.routeId) })
+      Row({ space: 4 }) {
+        this.navButton($r('app.media.nav_chevron_left'), '返回', () => { Nav.back() })
+        Text(this.chain?.name ?? '时光链').fontWeight(FontWeight.Bold).fontSize(19).fontColor(C.ink)
+          .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.navButton($r('app.media.nav_message_circle'), '问问时刻', () => Nav.open('assistant', this.routeId))
+        this.navButton($r('app.media.nav_search'), '搜索这条链', () => Nav.open('search', this.routeId))
+        this.navButton($r('app.media.nav_settings'), '链设置', () => Nav.open('settings', this.routeId))
+      }.width('100%').height(60).padding({ left: 6, right: 8 })
+    }
+  }
+
+  @Builder
+  results() {
+    if (this.view === 'timeline') {
+      ForEach(this.posts, (m: Moment) => {
+        ListItem() {
+          MomentCard({ post: m, chain: this.chain, filterable: true,
+            personAction: (person: Named) => {
+              this.person = this.person?.id === person.id ? undefined : person
+              this.restart()
+            },
+            placeAction: (place: string) => {
+              this.criteria.place = this.criteria.place === place ? '' : place
+              this.restart()
+            } })
+        }
+      }, (m: Moment) => m.id + ':' + this.pageVersion + ':' +
+        JSON.stringify(m.reactions) + ':' + m.commentCount + ':' + m.myReaction)
+    } else if (this.chain) {
+      ListItem() {
+        AggregatePane({ view: this.view, chain: this.chain!, posts: this.posts, hasMore: !!this.cursor })
+      }
+    }
+    if (this.view === 'timeline' || this.view === 'trips') {
+      ListItem() {
+        Column() {
+          if (this.loading || this.loadingMore) {
+            LoadingProgress().color(C.action).width(30).height(30)
+          } else if (this.error) {
+            Feedback({ message: this.error, button: '重新加载', action: () => this.loadPage(!!this.cursor) })
+          } else if (!this.posts.length && this.view === 'timeline') {
+            this.empty()
+          } else if (this.cursor) {
+            Button('加载更多').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
+              .onClick(() => this.loadPage(true))
+          }
+        }.width('100%')
+      }
     }
   }
 
@@ -431,44 +522,15 @@ struct Timeline {
             ListItem() {
               this.filters()
             }
-            if (this.view === 'timeline') {
-              ForEach(this.posts, (m: Moment) => {
-                ListItem() {
-                  MomentCard({ post: m, chain: this.chain, filterable: true,
-                    personAction: (person: Named) => {
-                      this.person = this.person?.id === person.id ? undefined : person
-                      this.restart()
-                    },
-                    placeAction: (place: string) => {
-                      this.place = this.place === place ? '' : place
-                      this.restart()
-                    } })
-                }
-              }, (m: Moment) => m.id + ':' + this.pageVersion + ':' +
-                JSON.stringify(m.reactions) + ':' + m.commentCount + ':' + m.myReaction)
-            } else if (this.chain) {
-              ListItem() {
-                AggregatePane({ view: this.view, chain: this.chain!, posts: this.posts, hasMore: !!this.cursor })
+            if (this.mode === 'chain' && this.views.length > 0) {
+              ListItemGroup({ header: this.templateTabs, space: 12 }) {
+                this.results()
               }
-            }
-            if (this.view === 'timeline' || this.view === 'trips') {
-              ListItem() {
-                Column() {
-                  if (this.loading || this.loadingMore) {
-                    LoadingProgress().color(C.action).width(30).height(30)
-                  } else if (this.error) {
-                    Feedback({ message: this.error, button: '重新加载', action: () => this.loadPage(!!this.cursor) })
-                  } else if (!this.posts.length && this.view === 'timeline') {
-                    this.empty()
-                  } else if (this.cursor) {
-                    Button('加载更多').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
-                      .onClick(() => this.loadPage(true))
-                  }
-                }.width('100%')
-              }
+            } else {
+              this.results()
             }
           }.width('100%').height('100%').padding({ left: 12, right: 12 })
-            .contentEndOffset(92).onReachEnd(() => {
+            .sticky(StickyStyle.Header).contentEndOffset(92).onReachEnd(() => {
               if (this.view === 'timeline' && !this.error) this.loadPage(true)
             })
         }.onRefreshing(() => this.reload()).width('100%').height('100%')

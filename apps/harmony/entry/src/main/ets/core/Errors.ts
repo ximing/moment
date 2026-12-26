@@ -36,3 +36,45 @@ export const COPY: Record<string, string> = {
   MEDIA_NOT_ALLOWED: '这种时刻不能改媒体',
   MOMENT_PAYLOAD_INVALID: '结构化内容和这条链的模板对不上',
 };
+
+const FIELD_HINT: Record<string, string> = {
+  content: '正文需要改一下',
+  tagIds: '标签需要重新选',
+  personIds: '人物需要重新选',
+  place: '地点需要改一下',
+  kind: '结构化内容需要改一下',
+  payload: '结构化内容需要改一下',
+  happenedAt: '发生时间不对',
+  happenedTzOffset: '发生时间不对',
+  isBackfill: '发生时间不对',
+  mediaIds: '图片或视频需要重新选',
+  posterMediaId: '封面需要重新选',
+  chainId: '要换去的链不对'
+}
+
+interface Issue {
+  code?: string
+  message?: string
+  path?: (string | number)[]
+  keys?: string[]
+}
+
+export function validationHint(details?: Object): string {
+  if (!Array.isArray(details)) return COPY.VALIDATION_ERROR
+  const hints: string[] = []
+  for (const issue of details as Issue[]) {
+    if (!issue || typeof issue !== 'object') continue
+    const field = Array.isArray(issue.path) ? issue.path[0] : undefined
+    const mapped = typeof issue.message === 'string' ? COPY[issue.message] : undefined
+    let hint = ''
+    if (issue.code === 'unrecognized_keys' && Array.isArray(issue.keys) && issue.keys.includes('chainId')) {
+      hint = '换链这一步线上服务还没更新，时刻先留在原来的链上'
+    } else if (typeof mapped === 'string') {
+      hint = mapped
+    } else if (typeof field === 'string' && typeof FIELD_HINT[field] === 'string') {
+      hint = FIELD_HINT[field]
+    }
+    if (hint && !hints.includes(hint)) hints.push(hint)
+  }
+  return hints.join('；') || COPY.VALIDATION_ERROR
+}

@@ -1,6 +1,6 @@
 import { C, api, mount, Nav, errorText } from '../core/Core'
 import { Page, Layout, deepLink, tabs, Crease } from '../core/Model'
-import { Account, Login, theme, checkUpdate } from './Account'
+import { Account, Login, theme, checkUpdate, market } from './Account'
 import { Inbox, inbox } from './Inbox'
 import { Side } from './Side'
 import { FeedPage, SearchPage, ChainPage, MomentPage, MemoriesPage, RecapPage } from '../timeline/Timeline'
@@ -22,10 +22,11 @@ struct Index {
   @StorageProp('keyboard') @Watch('resize') keyboard: boolean = false
   @StorageProp('crease') @Watch('resize') crease: Crease = new Crease()
   @StorageProp('unread') unread: number = 0
+  @StorageProp('updateState') updateState: string = 'idle'
   @State stack: Page[] = Nav.stack
   @State layout: Layout = new Layout(360,false)
   @State showAssistant: boolean = false
-  @State openedAssistant: boolean = false
+  @State assistantVisit: number = 0
   @State chainContext: string = ''
   @State momentContext: string = ''
   @State failure: string = ''
@@ -40,7 +41,7 @@ struct Index {
     Nav.assistant = (chain: string,moment: string) => {
       this.chainContext = chain
       this.momentContext = moment
-      this.openedAssistant = true
+      this.assistantVisit++
       this.showAssistant = true
     }
     Nav.closeAssistant = () => {
@@ -74,7 +75,7 @@ struct Index {
 
   private authChanged(): void {
     if (!this.loggedIn) {
-      this.openedAssistant = false
+      this.assistantVisit = 0
       this.showAssistant = false
       inbox.reset()
     }
@@ -107,6 +108,16 @@ struct Index {
   @Builder
   page(p: Page) {
     Column() {
+      if (this.updateState === 'available' && this.stack.length === 1 && !this.keyboard && !this.layout.upper) {
+        Row({space: 6}) {
+          Text('时刻有新版本').fontSize(14).fontColor(C.ink).layoutWeight(1)
+            .maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
+          Button('稍后').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
+            .onClick(() => market.later())
+          Button('查看更新').height(44).fontSize(14).fontColor(C.tag).backgroundColor(C.surface)
+            .onClick(() => { checkUpdate(true) })
+        }.width('100%').padding({left: 16,right: 10,top: 6,bottom: 6}).backgroundColor(C.date)
+      }
       Column() {
         if (p.page === 'feed') {
           FeedPage()
@@ -135,7 +146,7 @@ struct Index {
         } else {
           Account({page: p.page})
         }
-      }.width('100%').constraintSize({maxWidth: 880}).height('100%')
+      }.width('100%').constraintSize({maxWidth: 880}).layoutWeight(1)
     }.width(this.layout.widthFor(this.stack,p)).clip(true).backgroundColor(C.bg)
       .height(this.layout.upper ? (p.key === this.stack[0].key || p.key !== this.stack[this.stack.length-1].key ?
         this.layout.upper : this.layout.lower) : '100%')
@@ -144,7 +155,8 @@ struct Index {
         right: !this.layout.upper && p.key !== this.stack[this.stack.length-1].key ? this.layout.gap : 0,
         bottom: this.layout.upper && p.key !== this.stack[this.stack.length-1].key ? this.layout.gap : 0
       })
-      .enabled(p.key === this.stack[this.stack.length-1].key || !['compose','newChain','settings','profile','password'].includes(this.stack[this.stack.length-1].page))
+      .enabled(p.key === this.stack[this.stack.length-1].key ||
+        (p.page !== 'compose' && !['compose','newChain','settings','profile','password'].includes(this.stack[this.stack.length-1].page)))
   }
 
   @Builder
@@ -221,12 +233,12 @@ struct Index {
         Login()
       } else {
         this.workspace()
-        if (this.openedAssistant) {
+        if (this.assistantVisit > 0) {
           Stack({alignContent: Alignment.BottomEnd}) {
             Column().width('100%').height('100%').backgroundColor('#66232323')
               .onClick(() => { Nav.closeAssistant() })
             Column() {
-              Assistant({routeId: this.chainContext, extra: this.momentContext})
+              Assistant({routeId: this.chainContext, extra: this.momentContext, visit: this.assistantVisit})
             }.width(this.layout.right ? Math.min(this.layout.right,560) : '100%')
               .height(this.layout.lower ? this.layout.lower + 64 : this.keyboard ? '100%' : '88%').backgroundColor(C.bg)
               .borderRadius({topLeft: 22,topRight: 22}).clip(true)

@@ -1,7 +1,8 @@
+import { fileIo } from '@kit.CoreFileKit'
 import { media } from '@kit.MediaKit'
-import { exportPicture } from './Export'
+import { exportPicture, ExportTarget } from './Export'
 import { C, toast } from '../core/Core'
-import { MediaItem, preview } from './TimelineModel'
+import { MediaItem, audioLength, audioPosition, preview } from './TimelineModel'
 
 function duration(ms: number): string {
   return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
@@ -14,6 +15,7 @@ let nextAudioId = 0
 @Component
 export struct Recording {
   @Prop item: MediaItem
+  @Prop localPath: string = ''
   @State playing: boolean = false
   @State loading: boolean = false
   @State elapsed: number = 0
@@ -23,20 +25,45 @@ export struct Recording {
   @StorageLink('activeAudio') @Watch('checkActive') activeAudio: number = 0
   private ownId: number = ++nextAudioId
   private player?: media.AVPlayer
+  private file?: fileIo.File
+  private dragging: boolean = false
+  private waitingForSeek: boolean = false
   private generation: number = 0
 
   private checkActive(): void {
     if (this.activeAudio !== this.ownId) this.stop()
   }
 
-  private stop(): void {
+  private lengthMs(): number {
+    return audioLength(this.total, this.item.duration)
+  }
+
+  private seek(value: number, mode: SliderChangeMode): void {
+    if (this.loading) return
+    this.elapsed = audioPosition(value, this.lengthMs())
+    this.dragging = mode !== SliderChangeMode.End && mode !== SliderChangeMode.Click
+    if (!this.dragging && this.player) {
+      try {
+        this.player.seek(this.elapsed)
+      } catch {
+        this.fail(this.generation)
+      }
+    }
+  }
+
+  private async stop(): Promise<void> {
     this.generation++
     const player = this.player
+    const file = this.file
     this.player = undefined
+    this.file = undefined
     this.playing = false
     this.loading = false
+    this.dragging = false
+    this.waitingForSeek = false
     this.elapsed = 0
-    if (player) player.release().catch(() => {})
+    if (player) await player.release().catch(() => {})
+    if (file) await fileIo.close(file).catch(() => {})
   }
 
   aboutToDisappear(): void {
@@ -68,7 +95,13 @@ export struct Recording {
       this.player = player
       player.on('error', () => this.fail(gen))
       player.on('timeUpdate', (time: number) => {
-        if (gen === this.generation) this.elapsed = time
+        if (gen === this.generation && !this.dragging && !this.loading) this.elapsed = time
+      })
+      player.on('seekDone', () => {
+        if (gen === this.generation && this.waitingForSeek) {
+          this.waitingForSeek = false
+          player.play().catch(() => this.fail(gen))
+        }
       })
       player.on('stateChange', (state: media.AVPlayerState) => {
         if (gen !== this.generation) return
@@ -77,14 +110,30 @@ export struct Recording {
           player.prepare().catch(() => this.fail(gen))
         } else if (state === 'prepared') {
           this.total = player.duration
-          player.play().catch(() => this.fail(gen))
+          const initial = audioPosition(this.elapsed, this.lengthMs())
+          if (initial > 0) {
+            this.waitingForSeek = true
+            try { player.seek(initial) } catch { this.fail(gen) }
+          } else {
+            player.play().catch(() => this.fail(gen))
+          }
         } else if (state === 'playing') {
           this.loading = false
         } else if (state === 'completed') {
           this.stop()
         }
       })
-      player.url = this.item.url
+      if (this.localPath) {
+        const file = await fileIo.open(this.localPath, fileIo.OpenMode.READ_ONLY)
+        if (gen !== this.generation) {
+          await fileIo.close(file)
+          return
+        }
+        this.file = file
+        player.fdSrc = { fd: file.fd }
+      } else {
+        player.url = this.item.url
+      }
     } catch {
       this.fail(gen)
     }
@@ -95,14 +144,12 @@ export struct Recording {
       Button(this.loading ? '…' : this.playing ? 'Ⅱ' : '▶')
         .fontSize(16).fontColor(C.actionFg).backgroundColor(C.action).width(44).height(44)
         .accessibilityText(this.playing ? '暂停语音' : '播放语音').onClick(() => this.toggle())
-      Text(duration(this.elapsed) + ' / ' + duration(this.total || (this.item.duration ?? 0) * 1000))
+      Text(duration(this.elapsed) + ' / ' + duration(this.lengthMs()))
         .fontSize(12).fontColor(C.muted)
-      Slider({ value: this.elapsed, min: 0, max: Math.max(this.total, 1) })
+      Slider({ value: this.elapsed, min: 0, max: Math.max(this.lengthMs(), 1) })
         .layoutWeight(1).selectedColor(C.action).trackColor(C.line).blockColor(C.action)
-        .enabled(this.total > 0 && this.player !== undefined)
-        .onChange((value: number, mode: SliderChangeMode) => {
-          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.player?.seek(value)
-        })
+        .enabled(this.lengthMs() > 0 && !this.loading).accessibilityText('语音播放进度')
+        .onChange((value: number, mode: SliderChangeMode) => this.seek(value, mode))
     }.width('100%').padding(6).backgroundColor(C.fieldBg).borderRadius(16)
   }
 }
@@ -187,15 +234,15 @@ export struct Gallery {
   @Prop index: number
   @State saving: boolean = false
 
-  private async save(album: boolean): Promise<void> {
+  private async save(target: ExportTarget): Promise<void> {
     if (this.saving || !this.pictures[this.index]) return
     this.saving = true
     try {
-      if (await exportPicture(this.pictures[this.index], album)) {
-        toast(album ? '已保存到相册' : '已保存到文件')
+      if (await exportPicture(this.pictures[this.index], target) && target !== 'share') {
+        toast(target === 'album' ? '已保存到相册' : '已保存到文件')
       }
     } catch {
-      toast('保存失败，请刷新原图后重试')
+      toast(target === 'share' ? '分享失败，请刷新原图后重试' : '保存失败，请刷新原图后重试')
     } finally {
       this.saving = false
     }
@@ -207,12 +254,12 @@ export struct Gallery {
         Text((this.index + 1) + ' / ' + this.pictures.length)
           .fontColor(C.ink).fontWeight(FontWeight.Medium).layoutWeight(1)
         if (this.saving) {
-          Text('正在保存…').fontColor(C.muted).fontSize(14).padding({ right: 12 })
+          Text('正在处理…').fontColor(C.muted).fontSize(14).padding({ right: 12 })
         } else {
           Text('存相册').height(44).fontSize(14).fontColor(C.tag).padding({ right: 12 })
-            .accessibilityText('保存原图到相册').onClick(() => this.save(true))
+            .accessibilityText('保存原图到相册').onClick(() => this.save('album'))
           Text('存文件').height(44).fontSize(14).fontColor(C.tag).padding({ right: 12 })
-            .accessibilityText('保存原图到文件').onClick(() => this.save(false))
+            .accessibilityText('保存原图到文件').onClick(() => this.save('file'))
         }
         Button('关闭').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
           .onClick(() => this.visible = false)
@@ -225,14 +272,16 @@ export struct Gallery {
         }, (picture: MediaItem) => picture.id)
       }.index(this.index).loop(this.pictures.length > 1).indicator(false).layoutWeight(1).width('100%')
         .onChange((i: number) => this.index = i)
-      Row({ space: 12 }) {
-        Button('上一张').height(44).fontColor(C.ink).backgroundColor(C.secondaryBg)
+      Row({ space: 8 }) {
+        Button('分享').height(44).fontSize(14).layoutWeight(1).padding(0).fontColor(C.actionFg).backgroundColor(C.action)
+          .enabled(!this.saving).accessibilityText('分享原图').onClick(() => this.save('share'))
+        Button('上一张').height(44).fontSize(14).layoutWeight(1).padding(0).fontColor(C.ink).backgroundColor(C.secondaryBg)
           .enabled(this.pictures.length > 1)
           .onClick(() => this.index = (this.index + this.pictures.length - 1) % this.pictures.length)
-        Button('下一张').height(44).fontColor(C.ink).backgroundColor(C.secondaryBg)
+        Button('下一张').height(44).fontSize(14).layoutWeight(1).padding(0).fontColor(C.ink).backgroundColor(C.secondaryBg)
           .enabled(this.pictures.length > 1)
           .onClick(() => this.index = (this.index + 1) % this.pictures.length)
-      }.padding(16)
+      }.padding(16).width('100%').constraintSize({ maxWidth: 420 })
     }.width('100%').height('100%').backgroundColor(C.bg)
   }
 }

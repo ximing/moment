@@ -1,4 +1,5 @@
-import { ConfigurationConstant } from '@kit.AbilityKit'
+import { StoreUpdate } from '../core/Update'
+import { bundleManager, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { updateManager } from '@kit.StoreKit'
 import { api, C, confirmAction, context, errorText, Header, Nav, toast } from '../core/Core'
@@ -25,20 +26,26 @@ export function theme(choice?: number): void {
   } catch { if (choice !== undefined) toast('暂时无法切换主题') }
 }
 
-let checking = false
-let lastChecked = 0
+function version(): string {
+  try {
+    return bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
+  } catch { return '' }
+}
+
+export const market = new StoreUpdate(async (): Promise<boolean> => {
+  const info = await updateManager.checkAppUpdate(context())
+  return info.updateAvailable === updateManager.UpdateAvailableCode.LATER_VERSION_EXIST
+},async (): Promise<boolean> => {
+  if (AppStorage.get<boolean>('foreground') === false) return false
+  const result = await updateManager.showUpdateDialog(context())
+  return result === updateManager.ShowUpdateResultCode.SHOW_DIALOG_SUCCESS
+},(state: string) => { AppStorage.setOrCreate('updateState',state) })
 
 export async function checkUpdate(manual: boolean): Promise<void> {
-  if (checking || (!manual && Date.now() - lastChecked < 21600000)) return
-  checking = true
-  lastChecked = Date.now()
   try {
-    const info = await updateManager.checkAppUpdate(context())
-    if (info.updateAvailable === updateManager.UpdateAvailableCode.LATER_VERSION_EXIST) {
-      if (AppStorage.get<boolean>('foreground') !== false) await updateManager.showUpdateDialog(context())
-    } else if (manual) toast('已是最新版本')
+    await market.check(manual)
+    if (manual && market.phase === 'idle') toast('已是最新版本')
   } catch { if (manual) toast('暂时无法通过应用市场检查更新') }
-  finally { checking = false }
 }
 
 @Component
@@ -116,6 +123,14 @@ export struct Account {
   @Prop page: string = 'me'
   @StorageProp('profile') user: Profile = { id: '', nickname: '', email: '', avatarUrl: null }
   @StorageProp('theme') mode: number = 0
+  @StorageProp('updateState') updateState: string = 'idle'
+  private installed: string = version()
+
+  private updateLabel(): string {
+    if (this.updateState === 'checking') return '正在检查…'
+    if (this.updateState === 'opening') return '正在打开应用市场…'
+    return this.updateState === 'idle' ? this.installed : '有新版本'
+  }
   @State nickname: string = ''
   @State old: string = ''
   @State next: string = ''
@@ -207,7 +222,7 @@ export struct Account {
               this.setting('资料',() => '',() => Nav.open('profile'))
               this.setting('主题',() => modes[this.mode],() => Nav.open('theme'))
               this.setting('修改密码',() => '',() => Nav.open('password'))
-              this.setting('检查更新',() => '0.1.0',() => { checkUpdate(true) })
+              this.setting('检查更新',() => this.updateLabel(),() => { checkUpdate(true) })
             }.width('100%').borderRadius(18).backgroundColor(C.surface)
             Button('退出登录').height(48).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.signOut())
           } else if (this.page === 'theme') {

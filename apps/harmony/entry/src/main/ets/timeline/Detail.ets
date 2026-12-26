@@ -204,17 +204,15 @@ export struct MomentPage {
       MomentBody({ item: this.post!, detail: true })
       this.mediaView()
       this.reactionBar()
-      Row({ space: 12 }) {
-        Button('问助手').height(44).fontColor(C.focus).backgroundColor(C.date)
-          .onClick(() => Nav.open('assistant', this.post!.chainId, this.post!.id))
-        Blank()
-        if (this.post!.author.id === api.userId) {
+      if (this.post!.author.id === api.userId) {
+        Row({ space: 12 }) {
+          Blank()
           Text('编辑').fontSize(14).fontColor(C.ink).width(44).height(44).textAlign(TextAlign.Center)
             .onClick(() => Nav.open('compose', this.post!.chainId, this.post!.id))
           Text('删除').fontSize(14).fontColor(C.danger).width(44).height(44).textAlign(TextAlign.Center)
             .onClick(() => removeMoment(this.post!.id, true))
-        }
-      }.width('100%')
+        }.width('100%')
+      }
       Divider().color(C.line)
       this.commentList()
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
@@ -222,7 +220,7 @@ export struct MomentPage {
 
   build() {
     Column() {
-      Header({ title: '时刻详情', showAssistant: false, action: '刷新', onAction: () => this.reload() })
+      Header({ title: '时刻详情', momentId: this.routeId, action: '刷新', onAction: () => this.reload() })
       if (this.error) {
         Feedback({ message: this.error, button: '重试', action: () => this.reload() })
       } else if (this.post) {
