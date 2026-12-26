@@ -1,0 +1,238 @@
+import { media } from '@kit.MediaKit'
+import { exportPicture } from './Export'
+import { C, toast } from '../core/Core'
+import { MediaItem, preview } from './TimelineModel'
+
+function duration(ms: number): string {
+  return Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0')
+}
+
+// Only allocate a decoder when a user taps a recording. Stop on navigation,
+// backgrounding, or a second recording starting in another pane.
+let nextAudioId = 0
+
+@Component
+export struct Recording {
+  @Prop item: MediaItem
+  @State playing: boolean = false
+  @State loading: boolean = false
+  @State elapsed: number = 0
+  @State total: number = 0
+  @StorageProp('topPage') @Watch('stop') topPage: string = 'feed'
+  @StorageProp('foreground') @Watch('stop') foreground: boolean = true
+  @StorageLink('activeAudio') @Watch('checkActive') activeAudio: number = 0
+  private ownId: number = ++nextAudioId
+  private player?: media.AVPlayer
+  private generation: number = 0
+
+  private checkActive(): void {
+    if (this.activeAudio !== this.ownId) this.stop()
+  }
+
+  private stop(): void {
+    this.generation++
+    const player = this.player
+    this.player = undefined
+    this.playing = false
+    this.loading = false
+    this.elapsed = 0
+    if (player) player.release().catch(() => {})
+  }
+
+  aboutToDisappear(): void {
+    this.stop()
+  }
+
+  private fail(gen: number): void {
+    if (this.generation !== gen) return
+    this.stop()
+    toast('语音播放失败，请刷新后重试')
+  }
+
+  private async toggle(): Promise<void> {
+    if (this.loading) return
+    this.activeAudio = this.ownId
+    const gen = this.generation
+    try {
+      if (this.player) {
+        if (this.playing) await this.player.pause()
+        else await this.player.play()
+        return
+      }
+      this.loading = true
+      const player = await media.createAVPlayer()
+      if (gen !== this.generation) {
+        await player.release()
+        return
+      }
+      this.player = player
+      player.on('error', () => this.fail(gen))
+      player.on('timeUpdate', (time: number) => {
+        if (gen === this.generation) this.elapsed = time
+      })
+      player.on('stateChange', (state: media.AVPlayerState) => {
+        if (gen !== this.generation) return
+        this.playing = state === 'playing'
+        if (state === 'initialized') {
+          player.prepare().catch(() => this.fail(gen))
+        } else if (state === 'prepared') {
+          this.total = player.duration
+          player.play().catch(() => this.fail(gen))
+        } else if (state === 'playing') {
+          this.loading = false
+        } else if (state === 'completed') {
+          this.stop()
+        }
+      })
+      player.url = this.item.url
+    } catch {
+      this.fail(gen)
+    }
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      Button(this.loading ? '…' : this.playing ? 'Ⅱ' : '▶')
+        .fontSize(16).fontColor(C.actionFg).backgroundColor(C.action).width(44).height(44)
+        .accessibilityText(this.playing ? '暂停语音' : '播放语音').onClick(() => this.toggle())
+      Text(duration(this.elapsed) + ' / ' + duration(this.total || (this.item.duration ?? 0) * 1000))
+        .fontSize(12).fontColor(C.muted)
+      Slider({ value: this.elapsed, min: 0, max: Math.max(this.total, 1) })
+        .layoutWeight(1).selectedColor(C.action).trackColor(C.line).blockColor(C.action)
+        .enabled(this.total > 0 && this.player !== undefined)
+        .onChange((value: number, mode: SliderChangeMode) => {
+          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.player?.seek(value)
+        })
+    }.width('100%').padding(6).backgroundColor(C.fieldBg).borderRadius(16)
+  }
+}
+
+@Component
+export struct Movie {
+  @Prop item: MediaItem
+  @State failed: boolean = false
+  @StorageProp('topPage') @Watch('pause') topPage: string = 'feed'
+  @StorageProp('foreground') @Watch('pause') foreground: boolean = true
+  private controller: VideoController = new VideoController()
+
+  private pause(): void {
+    if (!this.failed) this.controller.pause()
+  }
+
+  build() {
+    Column() {
+      if (this.failed) {
+        Text('视频加载失败，点此重试').fontColor(C.danger).padding(16).onClick(() => this.failed = false)
+      } else {
+        Video({ src: this.item.url, previewUri: preview(this.item), controller: this.controller })
+          .width('100%').aspectRatio(1.5).objectFit(ImageFit.Contain).controls(true)
+          .onStart(() => { AppStorage.set('activeAudio', 0) })
+          .onError(() => { this.failed = true })
+      }
+    }.width('100%').borderRadius(16).clip(true)
+  }
+}
+
+@Component
+struct ZoomImage {
+  @Prop url: string
+  @State zoom: number = 1
+  @State dx: number = 0
+  @State dy: number = 0
+  private scaleAtStart: number = 1
+  private startX: number = 0
+  private startY: number = 0
+
+  private reset(): void {
+    this.zoom = 1
+    this.dx = 0
+    this.dy = 0
+  }
+
+  build() {
+    Image(this.url).width('100%').height('100%').objectFit(ImageFit.Contain)
+      .scale({ x: this.zoom, y: this.zoom }).translate({ x: this.dx, y: this.dy })
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        PinchGesture().onActionStart(() => { this.scaleAtStart = this.zoom })
+          .onActionUpdate((event: GestureEvent) => {
+            this.zoom = Math.max(1, Math.min(5, this.scaleAtStart * event.scale))
+            if (this.zoom === 1) this.reset()
+          }),
+        TapGesture({ count: 2 }).onAction(() => {
+          if (this.zoom > 1) this.reset()
+          else this.zoom = 2
+        }),
+        PanGesture().onActionStart(() => {
+          this.startX = this.dx
+          this.startY = this.dy
+        }).onActionUpdate((event: GestureEvent) => {
+          if (this.zoom <= 1) return
+          this.dx = this.startX + event.offsetX / this.zoom
+          this.dy = this.startY + event.offsetY / this.zoom
+        })
+      ))
+      .onGestureJudgeBegin((info: GestureInfo) => {
+        if (info.type === GestureControl.GestureType.PAN_GESTURE && this.zoom <= 1) {
+          return GestureJudgeResult.REJECT
+        }
+        return GestureJudgeResult.CONTINUE
+      })
+  }
+}
+
+@Component
+export struct Gallery {
+  @Prop pictures: MediaItem[]
+  @Link visible: boolean
+  @Prop index: number
+  @State saving: boolean = false
+
+  private async save(album: boolean): Promise<void> {
+    if (this.saving || !this.pictures[this.index]) return
+    this.saving = true
+    try {
+      if (await exportPicture(this.pictures[this.index], album)) {
+        toast(album ? '已保存到相册' : '已保存到文件')
+      }
+    } catch {
+      toast('保存失败，请刷新原图后重试')
+    } finally {
+      this.saving = false
+    }
+  }
+
+  build() {
+    Column() {
+      Row() {
+        Text((this.index + 1) + ' / ' + this.pictures.length)
+          .fontColor(C.ink).fontWeight(FontWeight.Medium).layoutWeight(1)
+        if (this.saving) {
+          Text('正在保存…').fontColor(C.muted).fontSize(14).padding({ right: 12 })
+        } else {
+          Text('存相册').height(44).fontSize(14).fontColor(C.tag).padding({ right: 12 })
+            .accessibilityText('保存原图到相册').onClick(() => this.save(true))
+          Text('存文件').height(44).fontSize(14).fontColor(C.tag).padding({ right: 12 })
+            .accessibilityText('保存原图到文件').onClick(() => this.save(false))
+        }
+        Button('关闭').fontColor(C.ink).backgroundColor(C.secondaryBg).height(44)
+          .onClick(() => this.visible = false)
+      }.width('100%').padding(16)
+      Swiper() {
+        ForEach(this.pictures, (picture: MediaItem) => {
+          Stack() {
+            ZoomImage({ url: picture.url })
+          }.width('100%').height('100%').clip(true)
+        }, (picture: MediaItem) => picture.id)
+      }.index(this.index).loop(this.pictures.length > 1).indicator(false).layoutWeight(1).width('100%')
+        .onChange((i: number) => this.index = i)
+      Row({ space: 12 }) {
+        Button('上一张').height(44).fontColor(C.ink).backgroundColor(C.secondaryBg)
+          .enabled(this.pictures.length > 1)
+          .onClick(() => this.index = (this.index + this.pictures.length - 1) % this.pictures.length)
+        Button('下一张').height(44).fontColor(C.ink).backgroundColor(C.secondaryBg)
+          .enabled(this.pictures.length > 1)
+          .onClick(() => this.index = (this.index + 1) % this.pictures.length)
+      }.padding(16)
+    }.width('100%').height('100%').backgroundColor(C.bg)
+  }
+}

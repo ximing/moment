@@ -14,7 +14,7 @@
 - **链模板**：宝宝成长 / 旅行 / 日常，结构化记录（里程碑、身高体重、足迹）
 - **AI 月度回顾**：每月初自动生成上月回顾并推给全家
 
-客户端：Web（平板 / 电脑）+ Expo App（iOS / Android）。后端是一份 API。
+Web、Expo App（iOS / Android）与[鸿蒙原生客户端](apps/harmony/README.md)共用同一套 API。鸿蒙版适配手机、折叠屏和平板。
 
 ## 结构
 
@@ -23,7 +23,8 @@ moment/
 ├── apps/
 │   ├── server/     # Express API + worker（routing-controllers · TypeDI · Drizzle · MySQL）
 │   ├── web/        # Vite + React 家庭时间线
-│   └── app/        # Expo React Native
+│   ├── app/        # Expo React Native
+│   └── harmony/    # ArkTS + ArkUI，使用 DevEco Studio 独立构建
 ├── packages/
 │   ├── dto/        # 跨端 zod schema 与类型
 │   └── api-client/ # 类型化 HTTP client
@@ -55,6 +56,7 @@ pnpm dev                                        # server :3000 · web :5173 · �
 | API | http://localhost:3000 |
 | Web | http://localhost:5173（dev 代理 `/api` → server） |
 | App | `pnpm --filter @moment/app start`，默认打 `http://localhost:3000` |
+| 鸿蒙 | 用 DevEco Studio 打开 `apps/harmony` 或运行 `bash apps/harmony/scripts/build.sh`，见[构建与签名](apps/harmony/README.md#构建与签名) |
 
 媒体上传需要 S3 兼容私有桶（见 `.env.example` 的 `ATTACHMENT_S3_*`）。不配存储时仍可跑通文字时刻。AI 回顾默认关闭，配置 `LLM_API_KEY` 后才会出域调用 LLM。
 

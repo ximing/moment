@@ -1,0 +1,30 @@
+{
+  "module": {
+    "name": "entry", "type": "entry", "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet"],
+    "deliveryWithInstall": true, "installationFree": false, "pages": "$profile:main_pages",
+    "abilities": [{
+      "name": "EntryAbility", "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "icon": "$media:logo", "label": "$string:app_name",
+      "startWindowIcon": "$media:logo", "startWindowBackground": "$color:bg",
+      "exported": true, "launchType": "singleton", "orientation": "auto_rotation",
+      "skills": [
+        { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
+        { "actions": ["ohos.want.action.viewData", ""], "entities": ["entity.system.browsable"],
+          "uris": [
+            { "scheme": "moment", "host": "invites" },
+            { "scheme": "moment", "host": "moments" },
+            { "scheme": "moment", "host": "chains" },
+            { "scheme": "https", "host": "moment.aimo.plus", "pathStartWith": "invites/" }
+          ]
+        }
+      ]
+    }],
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.MICROPHONE", "reason": "$string:voice", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
+      { "name": "ohos.permission.APPROXIMATELY_LOCATION", "reason": "$string:place", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
+      { "name": "ohos.permission.LOCATION", "reason": "$string:place", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } }
+    ]
+  }
+}

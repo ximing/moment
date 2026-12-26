@@ -1,0 +1,88 @@
+{
+  "color": [
+    {
+      "name": "bg",
+      "value": "#fff9f2"
+    },
+    {
+      "name": "surface",
+      "value": "#ffffff"
+    },
+    {
+      "name": "ink",
+      "value": "#232323"
+    },
+    {
+      "name": "muted",
+      "value": "#6b635c"
+    },
+    {
+      "name": "line",
+      "value": "#e8d5c4"
+    },
+    {
+      "name": "stroke",
+      "value": "#c4a48a"
+    },
+    {
+      "name": "action",
+      "value": "#ff6b35"
+    },
+    {
+      "name": "actionFg",
+      "value": "#ffffff"
+    },
+    {
+      "name": "select",
+      "value": "#ffc93c"
+    },
+    {
+      "name": "selectFg",
+      "value": "#232323"
+    },
+    {
+      "name": "date",
+      "value": "#f3edfb"
+    },
+    {
+      "name": "tag",
+      "value": "#1f9d8a"
+    },
+    {
+      "name": "focus",
+      "value": "#8b5fc7"
+    },
+    {
+      "name": "danger",
+      "value": "#e8507a"
+    },
+    {
+      "name": "fieldBg",
+      "value": "#fff6ee"
+    },
+    {
+      "name": "secondaryBg",
+      "value": "#12232323"
+    },
+    {
+      "name": "dangerSoft",
+      "value": "#12e8507a"
+    },
+    {
+      "name": "dotBlue",
+      "value": "#2ec4b6"
+    },
+    {
+      "name": "dotPink",
+      "value": "#e8507a"
+    },
+    {
+      "name": "dotMint",
+      "value": "#1f9d8a"
+    },
+    {
+      "name": "dotPurple",
+      "value": "#8b5fc7"
+    }
+  ]
+}

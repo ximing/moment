@@ -1,0 +1,156 @@
+import { common } from '@kit.AbilityKit'
+import { rcp } from '@kit.RemoteCommunicationKit'
+import { UIContext } from '@kit.ArkUI'
+import { Session, Profile, response, RequestError } from './Session'
+import { SecureStore } from './Vault'
+import { Page, pushPage, tabs } from './Model'
+import { COPY } from './Errors'
+import { C } from './Colors'
+
+export { C }
+export const WEB = 'https://moment.aimo.plus'
+let ui: UIContext
+
+export function mount(value: UIContext): void { ui = value }
+export function context(): common.UIAbilityContext { return ui.getHostContext() as common.UIAbilityContext }
+export function toast(message: string): void {
+  try { ui.getPromptAction().showToast({ message: message, duration: 2200 }) } catch {}
+}
+
+export async function confirmAction(title: string, message: string, action: string = '删除'): Promise<boolean> {
+  try {
+    const answer = await ui.getPromptAction().showDialog({
+      title: title, message: message,
+      buttons: [{ text: '取消', color: C.muted }, { text: action, color: C.danger }]
+    })
+    return answer.index === 1
+  } catch { return false }
+}
+
+export function errorText(e: Error): string {
+  const code = e.message || ''
+  if (COPY[code]) return COPY[code]
+  if (code === 'HTTP_401') return COPY.UNAUTHORIZED
+  if (code === 'HTTP_403') return COPY.CHAIN_ROLE_INSUFFICIENT
+  if (/[\u4e00-\u9fa5]/.test(code) && code.length < 80) return code
+  return '操作未完成，请稍后重试'
+}
+
+async function send(method: string, path: string, token: string, body?: Object): Promise<string> {
+  const headers: rcp.RequestHeaders = { 'accept': 'application/json' }
+  if (token) headers.authorization = 'Bearer ' + token
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  let session: rcp.Session | undefined = undefined
+  try {
+    session = rcp.createSession()
+    const req = new rcp.Request(WEB + path,method,headers,body === undefined ? undefined : JSON.stringify(body))
+    req.configuration = {
+      transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: 90000 } }
+    }
+    const res = await session.fetch(req)
+    // Resolve legacy relative media without forwarding the API bearer to object storage.
+    if (res.statusCode === 302 && method === 'GET' && /^\/api\/media\/[a-zA-Z0-9_-]+(?:\?variant=derived)?$/.test(path)
+      && res.headers.location?.startsWith('https://')) return JSON.stringify(res.headers.location)
+    return response(res.statusCode,res.toString() || '')
+  } catch (e) {
+    if (e instanceof RequestError) throw e
+    throw new Error('NETWORK_ERROR')
+  } finally { session?.close() }
+}
+
+export const api: Session = new Session(new SecureStore(),send,(user: Profile | null) => {
+  if (user) AppStorage.setOrCreate('profile',user)
+  else {
+    const empty: Profile = { id: '', nickname: '', email: '', avatarUrl: null }
+    AppStorage.setOrCreate('profile',empty)
+    Nav.guard = undefined
+    Nav.home()
+  }
+  AppStorage.setOrCreate('loggedIn',!!user)
+})
+
+class NavigationState {
+  guard?: () => boolean
+  stack: Page[] = [new Page('feed')]
+  render: (pages: Page[]) => void = () => {}
+
+  assistant: (chain: string,moment: string) => void = () => {}
+  closeAssistant: () => boolean = () => false
+
+  private apply(pages: Page[]): void {
+    this.closeAssistant()
+    this.stack = pages
+    AppStorage.setOrCreate('topPage',pages[pages.length - 1].page)
+    this.render(pages)
+  }
+
+  changed(): void {
+    AppStorage.setOrCreate('revision',(AppStorage.get<number>('revision') || 0) + 1)
+  }
+
+  home(tab: string = 'feed', changed: boolean = false): void {
+    if (!changed && this.guard?.()) return
+    this.apply([this.stack[0].page === tab ? this.stack[0] : new Page(tab)])
+    if (changed) this.changed()
+  }
+
+  open(page: string, id: string = '', extra: string = ''): void {
+    if (page === 'assistant') { this.assistant(id,extra); return }
+    if (tabs.includes(page)) { this.home(page); return }
+    if (this.guard?.()) return
+    this.apply(pushPage(this.stack,new Page(page,id,extra)))
+  }
+
+  replace(page: string, id: string = '', extra: string = ''): void {
+    if (tabs.includes(page)) { this.home(page); return }
+    this.apply(pushPage(this.stack.length > 1 ? this.stack.slice(0,-1) : this.stack,new Page(page,id,extra)))
+  }
+
+  back(changed: boolean = false): boolean {
+    if (!changed && this.closeAssistant()) return true
+    if (this.stack.length < 2) return false
+    if (!changed && this.guard?.()) return true
+    this.apply(this.stack.slice(0,-1))
+    if (changed) this.changed()
+    return true
+  }
+}
+
+export const Nav = new NavigationState()
+
+@Component
+export struct Header {
+  @Prop title: string = ''
+  @Prop back: boolean = true
+  @Prop showAssistant: boolean = true
+  @StorageProp('topPage') currentPage: string = 'feed'
+
+  private ask(): void {
+    const top = Nav.stack[Nav.stack.length - 1]
+    const chain = ['chain','settings','recap','search'].includes(top.page) ? top.id : ''
+    Nav.open('assistant',chain,top.page === 'moment' ? top.id : '')
+  }
+  @Prop action: string = ''
+  onAction: () => void = () => {}
+
+  build() {
+    Row({ space: 4 }) {
+      if (this.back) {
+        Button({type: ButtonType.Circle}) {
+          Image($r('app.media.nav_chevron_left')).width(24).height(24)
+        }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(() => { Nav.back() })
+      }
+      Text(this.title).fontSize(this.back ? 19 : 24).fontWeight(FontWeight.Bold).fontColor(C.ink)
+        .maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis}).layoutWeight(1)
+      if (this.showAssistant && !['invite','chain','moment'].includes(this.currentPage)) {
+        Button({type: ButtonType.Circle}) {
+          Image($r('app.media.nav_message_circle')).width(21).height(21)
+        }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('问问时刻').onClick(() => this.ask())
+      }
+      if (this.action) {
+        Button(this.action).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.tag)
+          .height(44).backgroundColor(Color.Transparent).onClick(() => this.onAction())
+      }
+    }.width('100%').height(60).padding({left: this.back ? 6 : 18, right: 8}).backgroundColor(C.bg)
+  }
+}

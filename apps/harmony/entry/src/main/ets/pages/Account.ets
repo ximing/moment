@@ -1,0 +1,242 @@
+import { ConfigurationConstant } from '@kit.AbilityKit'
+import { preferences } from '@kit.ArkData'
+import { updateManager } from '@kit.StoreKit'
+import { api, C, confirmAction, context, errorText, Header, Nav, toast } from '../core/Core'
+import { Profile } from '../core/Session'
+import { pickImage } from '../compose/Upload'
+
+const modes: string[] = ['跟随系统','浅色','深色']
+const themeChoices: ConfigurationConstant.ColorMode[] = [
+  ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET,
+  ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
+  ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+]
+
+export function theme(choice?: number): void {
+  try {
+    const pref = preferences.getPreferencesSync(context(),{ name: 'appearance' })
+    const selected = choice === undefined ? Number(pref.getSync('mode',0)) : choice
+    context().getApplicationContext().setColorMode(themeChoices[selected])
+    AppStorage.setOrCreate('theme',selected)
+    if (choice !== undefined) {
+      pref.putSync('mode',choice)
+      pref.flush().catch(() => toast('主题偏好未保存'))
+    }
+  } catch { if (choice !== undefined) toast('暂时无法切换主题') }
+}
+
+let checking = false
+let lastChecked = 0
+
+export async function checkUpdate(manual: boolean): Promise<void> {
+  if (checking || (!manual && Date.now() - lastChecked < 21600000)) return
+  checking = true
+  lastChecked = Date.now()
+  try {
+    const info = await updateManager.checkAppUpdate(context())
+    if (info.updateAvailable === updateManager.UpdateAvailableCode.LATER_VERSION_EXIST) {
+      if (AppStorage.get<boolean>('foreground') !== false) await updateManager.showUpdateDialog(context())
+    } else if (manual) toast('已是最新版本')
+  } catch { if (manual) toast('暂时无法通过应用市场检查更新') }
+  finally { checking = false }
+}
+
+@Component
+struct Field {
+  @Prop label: string = ''
+  @Link value: string
+  @Prop password: boolean = false
+  @Prop mail: boolean = false
+  build() {
+    Column({space: 7}) {
+      Text(this.label).fontSize(14).fontColor(C.muted).width('100%')
+      TextInput({ text: this.value }).height(50).fontColor(C.ink).fontSize(17)
+        .type(this.password ? InputType.Password : this.mail ? InputType.Email : InputType.Normal)
+        .backgroundColor(C.fieldBg).borderRadius(14).caretColor(C.action)
+        .border({width: 1,color: C.line}).maxLength(this.password ? 72 : this.mail ? 255 : 50)
+        .onChange((v: string) => { this.value = v })
+    }.width('100%')
+  }
+}
+
+@Component
+export struct Login {
+  @State email: string = ''
+  @State nickname: string = ''
+  @State password: string = ''
+  @State registering: boolean = false
+  @State busy: boolean = false
+  @State problem: string = ''
+  @StorageProp('incoming') incoming: string = ''
+
+  private async submit(): Promise<void> {
+    if (this.busy) return
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.email.trim())) { this.problem = '请输入有效的邮箱'; return }
+    if (!this.password) { this.problem = '请输入密码'; return }
+    if (this.registering && !this.nickname.trim()) { this.problem = '请输入昵称'; return }
+    if (this.registering && this.password.length < 8) { this.problem = '密码至少需要 8 位'; return }
+    this.busy = true
+    this.problem = ''
+    try { await api.login(this.email,this.password,this.registering ? this.nickname : undefined) }
+    catch (e) { this.problem = errorText(e as Error) }
+    finally { this.busy = false }
+  }
+
+  build() {
+    Scroll() {
+      Column({space: 18}) {
+        Image($r('app.media.logo')).width(74).height(74).borderRadius(20)
+        Text(this.registering ? '注册时刻' : '时刻').fontSize(32).fontWeight(FontWeight.Bold).fontColor(C.ink)
+        if (this.incoming) {
+          Text('登录后继续打开链接').fontSize(14).fontColor(C.tag)
+        }
+        Column({space: 18}) {
+          if (this.registering) { Field({label: '昵称',value: $nickname}) }
+          Field({label: '邮箱',value: $email,mail: true})
+          Field({label: this.registering ? '密码（8–72 位）' : '密码',value: $password,password: true})
+          if (this.problem) { Text(this.problem).fontSize(14).fontColor(C.danger).width('100%') }
+          Button(this.busy ? '请稍候…' : this.registering ? '注册' : '登录')
+            .width('100%').height(50).backgroundColor(C.action).fontColor(C.actionFg)
+            .margin({top: 6}).onClick(() => this.submit())
+        }.padding(22).width('100%').borderRadius(26).backgroundColor(C.surface)
+        Button(this.registering ? '已有账号？登录' : '没有账号？注册').fontSize(15).height(44)
+          .backgroundColor(Color.Transparent).fontColor(C.tag).onClick(() => {
+            this.registering = !this.registering
+            this.problem = ''
+            this.password = ''
+          })
+      }.width('100%').constraintSize({maxWidth: 464}).padding({left: 18,right: 18,top: 32,bottom: 20})
+        .enabled(!this.busy)
+    }.height('100%').width('100%').backgroundColor(C.bg).scrollBar(BarState.Off)
+  }
+}
+
+@Component
+export struct Account {
+  @Prop page: string = 'me'
+  @StorageProp('profile') user: Profile = { id: '', nickname: '', email: '', avatarUrl: null }
+  @StorageProp('theme') mode: number = 0
+  @State nickname: string = ''
+  @State old: string = ''
+  @State next: string = ''
+  @State again: string = ''
+  @State busy: boolean = false
+
+  aboutToAppear(): void { this.nickname = this.user.nickname }
+
+  private async save(kind: string): Promise<void> {
+    if (this.busy) return
+    this.busy = true
+    const version = api.epoch
+    try {
+      const body: Record<string,string | null> = {}
+      if (kind === 'pick') {
+        const id = await pickImage()
+        if (!id || version !== api.epoch) return
+        body.avatarMediaId = id
+      } else if (kind === 'clear') {
+        if (!await confirmAction('去掉头像','将改用昵称的首字。','去掉')) return
+        body.avatarMediaId = null
+      } else {
+        if (!this.nickname.trim()) { toast('请输入昵称'); return }
+        body.nickname = this.nickname.trim()
+      }
+      if (version !== api.epoch) return
+      api.update(await api.patch<Profile>('/api/auth/me',body))
+      Nav.changed()
+      toast('资料已更新')
+    } catch (e) { toast(errorText(e as Error)) }
+    finally { this.busy = false }
+  }
+
+  private async password(): Promise<void> {
+    if (!this.old) { toast('请输入旧密码'); return }
+    if (this.next.length < 8) { toast('新密码至少需要 8 位'); return }
+    if (this.next !== this.again) { toast('两次输入的新密码不一致'); return }
+    this.busy = true
+    try {
+      const body: Record<string,string> = { 'oldPassword': this.old, 'newPassword': this.next }
+      await api.post<void>('/api/auth/change-password',body)
+      api.clear()
+      toast('密码已修改，请重新登录')
+    } catch (e) { toast(errorText(e as Error)) }
+    finally { this.busy = false }
+  }
+
+  private async signOut(): Promise<void> {
+    if (await confirmAction('退出登录','下次使用时刻时需要重新登录。','退出')) {
+      try { api.logout() } catch (e) { toast(errorText(e as Error)) }
+    }
+  }
+
+  @Builder
+  avatar(size: number) {
+    if (this.user.avatarUrl) {
+      Image(this.user.avatarUrl).objectFit(ImageFit.Cover).width(size).height(size).borderRadius(size/2)
+    } else {
+      Text(Array.from(this.user.nickname)[0] || '我').fontSize(size * 0.4).fontWeight(FontWeight.Bold)
+        .fontColor(C.selectFg).backgroundColor(C.select).textAlign(TextAlign.Center)
+        .width(size).height(size).borderRadius(size/2)
+    }
+  }
+
+  @Builder
+  setting(label: string, note: () => string, action: () => void) {
+    Row({space: 8}) {
+      Text(label).fontColor(C.ink).fontSize(16).layoutWeight(1)
+      Text(note()).fontColor(C.muted).fontSize(14)
+      Image($r('app.media.nav_chevron_left')).rotate({angle: 180}).height(18).width(18)
+    }.padding({left: 16,right: 14}).height(56).width('100%').onClick(action)
+  }
+
+  build() {
+    Column() {
+      Header({title: this.page === 'me' ? '我' : this.page === 'profile' ? '资料' : this.page === 'theme' ? '主题' : '修改密码',
+        back: this.page !== 'me'})
+      Scroll() {
+        Column({space: 18}) {
+          if (this.page === 'me') {
+            Row({space: 16}) {
+              this.avatar(66)
+              Column({space: 5}) {
+                Text(this.user.nickname).fontSize(22).fontWeight(FontWeight.Bold).fontColor(C.ink).maxLines(2)
+                Text(this.user.email).fontSize(14).fontColor(C.muted)
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            }.padding(10).width('100%').onClick(() => Nav.open('profile'))
+            Column() {
+              this.setting('资料',() => '',() => Nav.open('profile'))
+              this.setting('主题',() => modes[this.mode],() => Nav.open('theme'))
+              this.setting('修改密码',() => '',() => Nav.open('password'))
+              this.setting('检查更新',() => '0.1.0',() => { checkUpdate(true) })
+            }.width('100%').borderRadius(18).backgroundColor(C.surface)
+            Button('退出登录').height(48).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.signOut())
+          } else if (this.page === 'theme') {
+            Column() {
+              ForEach(modes,(name: string,i: number) => {
+                this.setting(name,() => this.mode === i ? '已选择' : '',() => theme(i))
+              })
+            }.backgroundColor(C.surface).borderRadius(18)
+          } else if (this.page === 'profile') {
+            Column() {
+              this.avatar(90)
+              Button('更换头像').height(44).backgroundColor(Color.Transparent).fontColor(C.tag).onClick(() => this.save('pick'))
+              if (this.user.avatarUrl) {
+                Button('去掉头像').height(44).backgroundColor(Color.Transparent).fontColor(C.danger).onClick(() => this.save('clear'))
+              }
+            }
+            Field({ label: '昵称', value: $nickname })
+            Button(this.busy ? '保存中…' : '保存昵称').width('100%').height(48).backgroundColor(C.action)
+              .fontColor(C.actionFg).onClick(() => this.save('nickname'))
+          } else {
+            Field({ label: '旧密码', value: $old, password: true })
+            Field({ label: '新密码（8–72 位）', value: $next, password: true })
+            Field({ label: '确认新密码', value: $again, password: true })
+            Text('修改后所有设备都需要重新登录。').fontSize(14).fontColor(C.muted)
+            Button(this.busy ? '保存中…' : '修改密码').width('100%').height(48).backgroundColor(C.action)
+              .fontColor(C.actionFg).onClick(() => this.password())
+          }
+        }.padding(16).width('100%').constraintSize({maxWidth: 570}).enabled(!this.busy)
+      }.align(Alignment.Top).width('100%').layoutWeight(1)
+    }.width('100%').height('100%')
+  }
+}

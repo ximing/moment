@@ -1,0 +1,78 @@
+# 时刻 · HarmonyOS
+
+在 DevEco Studio 打开 `apps/harmony`。工程使用 ArkTS、ArkUI 和 Stage 模型，手机、平板与折叠屏共用一个 entry 模块。首次移植按 [RN 客户端](../app/) 的 `a8e659a` 核对功能。账号、数据、权限与媒体服务沿用 Moment，默认连接 `https://moment.aimo.plus`。
+
+| 手机时刻流 | 展开后继续编辑 |
+| --- | --- |
+| ![手机时刻流](screens/phone.jpg) | ![左侧浏览，右侧保留未发布的文字](screens/editor.jpg) |
+
+[竖向折痕](screens/fold.jpg) · [悬停上下布局](screens/hover.jpg) · [平板深色详情](screens/tablet.jpg) · [助手](screens/assistant.jpg)。截图来自 DevEco Previewer，数据仅存在于临时工程。
+
+## 窗口与状态
+
+[页面栈](entry/src/main/ets/pages/Index.ets)以稳定的页面标识保留当前列表、详情和编辑实例。窗口变化仅更新[各栏的可用尺寸](entry/src/main/ets/core/Model.ts)。从列表进入详情和编辑，再收起手机，返回顺序仍为编辑、详情、列表。此保证适用于同一进程中的窗口重排。系统终止进程后不恢复未提交的草稿。
+
+| 可用空间 | 默认布局 |
+| --- | --- |
+| 小于 640 vp | 单栏，四个一级页面使用底部导航，详情独立返回 |
+| 640–839 vp | 双栏与底栏，一级页面右侧展示快捷操作，打开内容时展示相邻两级页面 |
+| 840–1199 vp | 紧凑侧栏和双栏内容 |
+| 1200 vp 起 | 带文字的侧栏，限制正文宽度 |
+| 系统提供竖向折痕 | 按窗口相对位置留出间隔，两侧各至少 320 vp。侧栏影响左侧可用空间时改用底栏 |
+| 横向半折叠 | 折痕上下各有至少 264 vp 可用时分开显示上下两页，键盘出现或空间不足时恢复常规布局 |
+
+[窗口监听](entry/src/main/ets/entryability/EntryAbility.ets)同时处理旋转、折叠状态、窗口移动和键盘。使用[华为的显示属性及折叠状态接口](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/screenproperty-guideline/)，分屏或设备没有可用折痕坐标时按照当前窗口宽度布局。
+
+## 与 RN 对照
+
+| 入口 | 已接入的行为 |
+| --- | --- |
+| [账号和我](entry/src/main/ets/pages/Account.ets) | 邮箱注册、登录、头像、昵称、修改密码、退出、跟随系统与浅深主题。更新走鸿蒙应用市场 |
+| [时刻流与搜索](entry/src/main/ets/timeline/Timeline.ets) | 链、标签、人物和地点筛选，事件与发布时间排序，分页、刷新、自然语言搜索、往年今日与月度回顾 |
+| [链和设置](entry/src/main/ets/chains/) | 选择官方模板、排序、外观、宝宝生日、行程、成员角色与转让、邀请、只读分享、标签、人物、处理任务、退出与删除 |
+| [模板视图](entry/src/main/ets/timeline/Views.ets) | 成长曲线、里程碑、足迹地图、心情与行程分章。地图服务不可用时可通过位置列表进入详情 |
+| [发布和编辑](entry/src/main/ets/compose/) | 文字、图片、视频、语音与附图，系统拍摄和选择器，图片压缩、视频封面、语音试听、日期与地点、人物、标签、结构化字段、换链与失败重试。大视频按分片读取 |
+| [时刻详情](entry/src/main/ets/timeline/Detail.ets) | 原图查看、相册或文件保存、音视频播放、转写、评论、表情、编辑与删除 |
+| [通知](entry/src/main/ets/pages/Inbox.ets) | 前台每 30 秒轮询，未读数、分页、单条和全部已读、目标跳转。延续 RN 的应用内通知范围，未增加系统推送 |
+| [问问时刻](entry/src/main/ets/pages/Assistant.ets) | 上下文提问、历史记录、新对话、删除、流式回答、停止、引用和导航。邀请页面不提供入口 |
+
+[会话层](entry/src/main/ets/core/Session.ts)使用系统安全资产存储，会话失效时并发请求共用一次刷新。登录凭据只交给 Moment 服务，媒体使用预签名地址。助手通过 [Network Kit 流式请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-http/)接收 SSE。图标与配色取自 RN 和 `packages/icons`，变更后可用 `node scripts/resources.mjs` 重新生成资源与 Markdown 解析器副本。
+
+## 构建与签名
+
+包名暂设为 `plus.aimo.moment`，版本 0.1.0，兼容 HarmonyOS 6.0.0（API 20），目标 6.0.2（API 22）。macOS 脚本默认使用 `/Applications/DevEco-Studio.app/Contents`，自定义目录可通过 `DEVECO_HOME` 指定。工程没有第三方运行时依赖。
+
+在本目录运行以下命令。每次构建都会更新 `entry/build/default/outputs/default/` 下的包。脚本按构建模式在 `build/artifacts/` 分别保留两份未签名 HAP。
+
+```bash
+bash scripts/build.sh
+node scripts/check-hap.mjs
+BUILD_MODE=release bash scripts/build.sh
+BUILD_MODE=release node scripts/check-hap.mjs
+```
+
+仓库未包含签名。未签名 HAP 无法直接安装。首次装机需先确认应用标识，再在 DevEco Studio 的 Project Structure → Signing Configs 配置与包名、设备相匹配的[调试签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)。签名材料和本机路径只在本机维护。如需地图底图，核对应用在华为侧的 [Map Kit](https://developer.huawei.com/consumer/en/doc/harmonyOS-guides/map-presenting/) 配置。系统对 HTTPS 邀请链接的分发依赖域名关联，也支持粘贴邀请链接或通过 `moment://invites/<token>` 进入确认页。
+
+## 测试与预览
+
+本地脚本使用 Node 22.18 或更新版本。先在仓库根目录运行 `pnpm --filter '@moment/app^...' build` 生成共享包，再进入本目录。单独运行 `tests/*.test.mjs` 不需要编译共享包。
+
+```bash
+node --test tests/*.test.mjs tests/contracts.mjs
+bash scripts/build.sh
+node scripts/preview.mjs app /tmp/moment-login.jpg 360x780
+node scripts/preview.mjs feed /tmp/moment-feed.jpg 320x680 360x780 720x800
+node scripts/preview.mjs fold /tmp/moment-fold.jpg 720x800
+node scripts/preview.mjs hover /tmp/moment-hover.jpg 420x800
+node scripts/preview.mjs resize /tmp/moment-resize.jpg
+DARK=1 node scripts/preview.mjs detail /tmp/moment-tablet.jpg 1280x800
+```
+
+`app` 使用原入口。其他预览在新的临时目录注入离线数据并重新编译，支持 `chains`、`settings`、`notifications`、`assistant` 和 `me` 等场景。连续缩放预览只给第一个编辑实例写入示例文字，窗口依次为 360、840、600、360 vp。检查四帧都能看见「还没发布 · 今天沿河走了四公里」。窄窗右侧为空白预览画布。
+
+### 真机验收
+
+- 用测试账号登录，核对跨端新增、编辑、权限、邀请、评论与通知。检查断网重试、刷新过期、改密登出和账号切换。
+- 拍照、录像、选图、录音、上传大视频和保存原图，检查系统授权与拒绝路径。核对位置、地图底图、分享面板和助手流式回答。
+- 打开指定时刻并输入未发布文字，在外屏、内屏、分屏、旋转和悬停间切换。检查键盘、输入焦点、折痕、播放暂停、返回顺序和未发布文字。
+- 首版已完成 Debug 与 Release 未签名构建、离线测试和预览。上述设备、联网和华为服务环节留待签名后实测。

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>困倦</title>
+  <defs>
+    <linearGradient id="mslp-a" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E4D2F2"/>
+      <stop offset="1" stop-color="#C4A6DC"/>
+    </linearGradient>
+  </defs>
+  <circle cx="16" cy="16.4" r="12.6" fill="url(#mslp-a)"/>
+  <path d="M8.4 14.6C9.6 16.4 13.2 16.4 14.4 14.6C13 15.6 9.8 15.6 8.4 14.6Z" fill="#5A3D32"/>
+  <path d="M17.6 14.6C18.8 16.4 22.4 16.4 23.6 14.6C22.2 15.6 19 15.6 17.6 14.6Z" fill="#5A3D32"/>
+  <path d="M13 21.4C14.2 22.8 17.8 22.8 19 21.4C17.6 22.6 14.4 22.6 13 21.4Z" fill="#5A3D32"/>
+  <rect x="22.8" y="5.4" width="5.2" height="1.5" rx="0.75" fill="#8B5FC7"/>
+  <rect x="22.8" y="7.8" width="5.2" height="1.5" rx="0.75" fill="#8B5FC7"/>
+  <rect x="22.8" y="10.2" width="5.2" height="1.5" rx="0.75" fill="#8B5FC7"/>
+</svg>

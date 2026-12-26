@@ -1,0 +1,250 @@
+import { C, Header, Nav, api, toast, errorText, confirmAction, context } from '../core/Core'
+import { Message, Thread, Reference, Frame } from '../core/Model'
+import { Turn } from '../core/Stream'
+import { pieces, Piece } from '../core/MessageText'
+import { RequestError } from '../core/Session'
+
+interface ListResult { threads: Thread[] }
+interface Detail { thread: Thread; messages: Message[] }
+interface Input { content: string; context?: Scope }
+interface Scope { chainId?: string; momentId?: string }
+
+const path = '/api/agent/threads'
+
+@Component
+export struct Assistant {
+  @Prop routeId: string = ''
+  @Prop extra: string = ''
+  @State threads: Thread[] = []
+  @State messages: Message[] = []
+  @State history: boolean = false
+  @State selected: string = ''
+  @State draft: string = ''
+  @State busy: boolean = false
+  @State problem: string = ''
+  @State phase: string = ''
+  private scroller: Scroller = new Scroller()
+  private turn?: Turn
+  private generation: number = 0
+  private serial: number = 0
+
+  aboutToAppear(): void { this.load() }
+  aboutToDisappear(): void {
+    this.generation++
+    this.turn?.cancel()
+  }
+
+  private bottom(): void {
+    const gen = this.generation
+    setTimeout(() => {
+      if (this.generation === gen && !this.history) this.scroller.scrollEdge(Edge.Bottom)
+    },25)
+  }
+
+  private fail(e: Error): void {
+    if (e instanceof RequestError && e.status === 503) this.problem = '助手还没接上'
+    else if (e instanceof RequestError && e.status === 409) this.problem = '这条对话正在回答'
+    else this.problem = errorText(e)
+  }
+
+  private async load(): Promise<void> {
+    const gen = ++this.generation
+    try {
+      const result = await api.get<ListResult>(path)
+      if (gen === this.generation) this.threads = result.threads
+    } catch (e) { if (gen === this.generation) this.fail(e as Error) }
+  }
+
+  private async select(key: string): Promise<void> {
+    if (this.busy) return
+    const gen = ++this.generation
+    this.problem = ''
+    this.selected = key
+    this.messages = []
+    this.history = false
+    if (!key) return
+    try {
+      const data = await api.get<Detail>(path + '/' + key)
+      if (gen === this.generation) {
+        this.messages = data.messages
+        this.bottom()
+      }
+    } catch (e) { if (gen === this.generation) this.fail(e as Error) }
+  }
+
+  private async remove(key: string): Promise<void> {
+    if (this.busy || !await confirmAction('删除对话','这条对话将无法恢复。')) return
+    try {
+      await api.delete<void>(path + '/' + key)
+      this.threads = this.threads.filter((t: Thread) => t.id !== key)
+      if (this.selected === key) this.select('')
+    } catch (e) { this.fail(e as Error) }
+  }
+
+  private async link(part: Piece): Promise<void> {
+    if (!part.kind || !part.target) return
+    if (part.kind !== 'http') {
+      Nav.open(part.kind,part.target,part.period || '')
+      return
+    }
+    try { await context().openLink(part.target) } catch { toast('无法打开这个链接') }
+  }
+
+  private applyFrame(frame: Frame): void {
+    const d = frame.data
+    if (frame.event === 'status') {
+      this.phase = d.phase === 'thinking' ? '正在想…' : '正在检索…'
+    } else if (frame.event === 'navigate') {
+      if (Nav.stack[Nav.stack.length-1].page === 'compose') { toast('请先保存这条时刻，再打开关联内容'); return }
+      if (d.target === 'moment' && d.momentId) Nav.open('moment',d.momentId)
+      if (d.target === 'chain' && d.chainId) Nav.open('chain',d.chainId)
+      if (d.target === 'recap' && d.chainId && d.period) Nav.open('recap',d.chainId,d.period)
+    } else if (frame.event === 'error') {
+      this.problem = '助手暂时没有回答，请稍后重试'
+    } else {
+      const last = this.messages[this.messages.length - 1]
+      if (!last) return
+      if (d.thread) this.threads = [d.thread].concat(this.threads.filter((t: Thread) => t.id !== d.thread?.id))
+      const refs = last.moments.slice()
+      for (const m of d.moments || []) {
+        if (!refs.some((r: Reference) => r.id === m.id)) refs.push(m)
+      }
+      const current: Message = d.message || { id: last.id, role: 'assistant', content: last.content + (d.text || ''), moments: refs }
+      this.messages = this.messages.slice(0,-1).concat(current)
+      this.bottom()
+    }
+  }
+
+  private async send(): Promise<void> {
+    const text = this.draft.trim()
+    if (this.busy || !text) return
+    const gen = ++this.generation
+    this.busy = true
+    this.history = false
+    this.phase = '正在想…'
+    this.draft = ''
+    this.problem = ''
+    const job = new Turn()
+    this.turn = job
+    const before = this.messages
+    let answered = false
+    try {
+      if (!this.selected) {
+        const empty: Record<string,string> = {}
+        const created = await api.post<Detail>(path,empty)
+        if (gen !== this.generation || job.stopped) return
+        this.selected = created.thread.id
+        this.threads = [created.thread].concat(this.threads)
+      }
+      const request: Input = { content: text }
+      if (this.extra) request.context = { momentId: this.extra }
+      else if (this.routeId) request.context = { chainId: this.routeId }
+      const question: Message = { id: 'user' + ++this.serial,role: 'user',content: text,moments: [] }
+      const answer: Message = { id: 'assistant' + ++this.serial,role: 'assistant',content: '',moments: [] }
+      this.messages = before.concat(question,answer)
+      this.bottom()
+      await job.run(this.selected,request,(frame: Frame) => {
+        if (gen !== this.generation || job.stopped) return
+        if (frame.event === 'token' || frame.event === 'done' || frame.event === 'moments') answered = true
+        this.applyFrame(frame)
+      })
+    } catch (e) {
+      if (!job.stopped && gen === this.generation) this.fail(e as Error)
+    } finally {
+      if (gen === this.generation) {
+        if (!answered) {
+          this.messages = before
+          if (!this.draft) this.draft = text
+        }
+        this.busy = false
+        this.phase = ''
+        this.turn = undefined
+      }
+    }
+  }
+
+  @Builder
+  bubble(m: Message) {
+    Column({space: 8}) {
+      if (m.role === 'assistant') {
+        Text() {
+          ForEach(pieces(m.content),(part: Piece) => {
+            Span(part.text).fontColor(part.kind ? C.tag : part.code ? C.focus : C.ink)
+              .fontWeight(part.bold ? FontWeight.Bold : FontWeight.Normal)
+              .decoration({type: part.kind ? TextDecorationType.Underline : TextDecorationType.None})
+              .onClick(() => this.link(part))
+          })
+        }.fontSize(16).lineHeight(25).copyOption(CopyOptions.InApp)
+        ForEach(m.moments,(r: Reference) => {
+          Text(r.happenedAt.slice(0,10) + '   ' + (r.content || '查看时刻') + '  ›')
+            .maxLines(3).fontSize(14).fontColor(C.tag).padding(12).backgroundColor(C.fieldBg).borderRadius(12)
+            .textOverflow({overflow: TextOverflow.Ellipsis}).width('100%').onClick(() => Nav.open('moment',r.id))
+        })
+      } else {
+        Text(m.content).fontSize(16).lineHeight(24).fontColor(C.selectFg).copyOption(CopyOptions.InApp)
+      }
+    }.padding(14).backgroundColor(m.role === 'assistant' ? C.surface : C.select)
+      .alignItems(HorizontalAlign.Start).constraintSize({maxWidth: '94%'}).borderRadius(18)
+      .alignSelf(m.role === 'assistant' ? ItemAlign.Start : ItemAlign.End)
+  }
+
+  @Builder
+  suggestion(label: string) {
+    Text(label + '  ↗').padding(14).fontColor(C.tag).fontSize(15).backgroundColor(C.surface).borderRadius(14)
+      .onClick(() => { this.draft = label; this.send() })
+  }
+
+  build() {
+    Column({space: 8}) {
+      Header({title: '问问时刻',showAssistant: false,action: this.history ? '返回对话' : '历史',onAction: () => {
+        if (!this.busy) { this.history = !this.history; if (this.history) this.load() }
+      }})
+      if (this.problem) { Text(this.problem).fontColor(C.danger).fontSize(14).padding(8) }
+      if (this.history) {
+        Button('＋ 新对话').height(44).fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.select(''))
+        List({space: 6}) {
+          ForEach(this.threads,(t: Thread) => {
+            ListItem() {
+              Row() {
+                Text(t.title || '新对话').maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis}).layoutWeight(1)
+                  .fontColor(C.ink).padding(14).onClick(() => this.select(t.id))
+                Button('删除').backgroundColor(Color.Transparent).fontSize(14).height(44).fontColor(C.danger)
+                  .onClick(() => this.remove(t.id))
+              }.width('100%').backgroundColor(t.id === this.selected ? C.date : C.surface).borderRadius(14)
+            }
+          })
+        }.layoutWeight(1).padding(12)
+      } else {
+        Scroll(this.scroller) {
+          Column({space: 12}) {
+            if (!this.messages.length) {
+              Text('想找哪段回忆？').fontSize(21).fontColor(C.ink).fontWeight(FontWeight.Bold).margin({top: 28,bottom: 12})
+              if (this.extra) { this.suggestion('和这条时刻相关的还有哪些') }
+              else if (this.routeId) {
+                this.suggestion('这条链最近在记什么')
+                this.suggestion('这条链最近的回顾说了什么')
+              } else {
+                this.suggestion('最近家里发生了什么')
+                this.suggestion('我加入了哪些链')
+              }
+            }
+            ForEach(this.messages,(message: Message) => {
+              if (message.content || message.moments.length) { this.bubble(message) }
+            })
+            if (this.phase) { Text(this.phase).fontSize(14).fontColor(C.muted) }
+          }.width('100%').padding(14)
+        }.width('100%').align(Alignment.Top).layoutWeight(1)
+        Row({space: 8}) {
+          TextArea({text: this.draft,placeholder: '问问家里的事'}).layoutWeight(1).fontColor(C.ink)
+            .backgroundColor(C.surface).placeholderColor(C.muted).maxLength(2000).maxLines(5)
+            .constraintSize({minHeight: 48,maxHeight: 144}).onChange((value: string) => { this.draft = value })
+          Button(this.busy ? '停止' : '发送').height(46).backgroundColor(this.busy ? C.danger : C.action)
+            .fontColor(C.actionFg).enabled(this.busy || !!this.draft.trim()).onClick(() => {
+              if (this.busy) this.turn?.cancel()
+              else this.send()
+            })
+        }.padding(12).width('100%')
+      }
+    }.height('100%').width('100%')
+  }
+}

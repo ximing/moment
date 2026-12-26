@@ -1,0 +1,210 @@
+let seq = 0
+
+export class Page {
+  page: string
+  id: string
+  extra: string
+  key: number = ++seq
+  constructor(page: string, id: string = '', extra: string = '') {
+    this.page = page
+    this.id = id
+    this.extra = extra
+  }
+}
+
+export const tabs: string[] = ['feed', 'chains', 'notifications', 'me']
+
+export function pushPage(stack: Page[], next: Page): Page[] {
+  const existing = stack.findIndex((p: Page) => p.page === next.page && p.id === next.id && p.extra === next.extra)
+  if (existing >= 0) return stack.slice(0, existing + 1)
+  const last = stack[stack.length - 1]
+  const sibling = last && next.page === last.page && ['chain', 'moment', 'recap'].includes(next.page)
+  return (sibling ? stack.slice(0,-1) : stack).concat(next)
+}
+
+export class Crease {
+  x: number
+  size: number
+  width: number
+  horizontal: boolean
+  constructor(x: number = 0, size: number = 0, width: number = 0, horizontal: boolean = false) {
+    this.horizontal = horizontal
+    this.x = x
+    this.size = size
+    this.width = width
+  }
+}
+
+// All values in vp, relative to the current application window, not the display.
+export class Layout {
+  rail: number = 0
+  left: number
+  right: number = 0
+  gap: number = 0
+  upper: number = 0
+  lower: number = 0
+
+  constructor(width: number, details: boolean, crease: Crease = new Crease(), height: number = 0) {
+    const w = Math.floor(width) || 360
+    this.rail = w >= 1200 ? 180 : w >= 840 ? 80 : 0
+    this.left = w - this.rail
+    // Only the tabletop posture supplies a horizontal crease.
+    // Reserve 64 vp below the panes for the tab bar.
+    if (crease.horizontal && Math.abs(crease.width - w) <= 1) {
+      const upper = Math.floor(crease.x) - 6
+      const bottom = Math.ceil(crease.x + crease.size) + 6
+      const lower = Math.floor(height) - 64 - bottom
+      if (upper >= 264 && lower >= 264) {
+        this.rail = 0
+        this.left = w
+        this.right = w
+        this.upper = upper
+        this.lower = lower
+        this.gap = bottom - upper
+        return
+      }
+    }
+    if (w < 640) return
+    const start = Math.floor(crease.x) - 4
+    const end = Math.ceil(crease.x + crease.size) + 4
+    if (!crease.horizontal && Math.abs(crease.width - w) <= 1 && start >= 320 && w - end >= 320 && end > start) {
+      if (start - this.rail < 320) this.rail = 0
+      this.left = start - this.rail
+      this.gap = end - start
+      this.right = w - end
+      return
+    }
+    this.gap = this.left === 640 ? 0 : 1
+    const content = this.left - this.gap
+    this.right = details ? Math.min(content - 320, Math.max(Math.round(content * 0.55), content - 540)) :
+      Math.max(320, Math.min(420, Math.round(content * 0.37)))
+    this.left = content - this.right
+  }
+
+  widthFor(stack: Page[], page: Page): number {
+    if (stack[stack.length - 1].key === page.key) return stack.length > 1 && this.right ? this.right : this.left
+    if (this.right && stack.length > 1 && stack[stack.length - 2].key === page.key) return this.left
+    return 0
+  }
+}
+
+export function deepLink(url: string): Page | null {
+  const match = /^(?:moment:\/\/\/?|https:\/\/moment\.aimo\.plus\/)(invites|moments|chains)\/([a-zA-Z0-9_-]{1,256})\/?(?:[?#].*)?$/.exec(url)
+  if (!match) return null
+  return new Page(match[1] === 'invites' ? 'invite' : match[1] === 'moments' ? 'moment' : 'chain',match[2])
+}
+
+interface Target {
+  momentId?: string
+  chainId?: string
+  inviteToken?: string
+}
+
+interface Payload extends Target {
+  title?: string
+  body?: string
+  content?: string
+  momentContent?: string
+  chainName?: string
+  data?: Target
+}
+
+export interface Notice {
+  id: string
+  type: string
+  payload: Payload
+  readAt: string | null
+  createdAt: string
+}
+
+export interface Notices {
+  notifications: Notice[]
+  nextCursor: string | null
+}
+
+export function noticeTarget(n: Notice): Page | null {
+  const p = n.payload
+  const token = p.inviteToken || p.data?.inviteToken
+  const moment = p.momentId || p.data?.momentId
+  const chain = p.chainId || p.data?.chainId
+  if (n.type === 'invite.created' && token) return new Page('invite', token)
+  return moment ? new Page('moment', moment) : chain ? new Page('chain', chain) : null
+}
+
+export class NoticeList {
+  items: Notice[] = []
+  cursor: string = ''
+  merge(result: Notices, mode: string): void {
+    const older = mode === 'first' ? [] as Notice[] : this.items
+    const key = new Set<string>()
+    const rows = mode === 'more' ? older.concat(result.notifications) : result.notifications.concat(older)
+    this.items = rows.filter((n: Notice) => {
+      if (key.has(n.id)) return false
+      key.add(n.id)
+      return true
+    })
+    if (mode !== 'poll') this.cursor = result.nextCursor || ''
+  }
+  unread(): number {
+    return this.items.filter((n: Notice) => !n.readAt).length
+  }
+}
+
+export interface Thread {
+  id: string
+  title: string
+}
+
+export interface Reference {
+  id: string
+  content: string
+  happenedAt: string
+}
+
+export interface Message {
+  id: string
+  role: string
+  content: string
+  moments: Reference[]
+}
+
+export interface EventData {
+  phase?: string
+  text?: string
+  moments?: Reference[]
+  target?: string
+  chainId?: string
+  momentId?: string
+  period?: string
+  thread?: Thread
+  message?: Message
+}
+
+export interface Frame {
+  event: string
+  data: EventData
+}
+
+export class Events {
+  private buffer: string = ''
+  push(chunk: string): Frame[] {
+    this.buffer += chunk
+    const frames: Frame[] = []
+    const parts = this.buffer.split(/\r?\n\r?\n/)
+    this.buffer = parts.pop() || ''
+    for (const block of parts) {
+      let name = ''
+      const data: string[] = []
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('event:')) name = line.slice(6).trim()
+        if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+      }
+      if (!['status','token','moments','navigate','error','done'].includes(name)) continue
+      try {
+        const payload = JSON.parse(data.join('\n')) as EventData
+        if (payload) frames.push({ event: name, data: payload })
+      } catch { /* A malformed frame must not corrupt subsequent frames. */ }
+    }
+    return frames
+  }
+}

@@ -1,0 +1,243 @@
+import { C, api, mount, Nav, errorText } from '../core/Core'
+import { Page, Layout, deepLink, tabs, Crease } from '../core/Model'
+import { Account, Login, theme, checkUpdate } from './Account'
+import { Inbox, inbox } from './Inbox'
+import { Side } from './Side'
+import { FeedPage, SearchPage, ChainPage, MomentPage, MemoriesPage, RecapPage } from '../timeline/Timeline'
+import { ChainsPage, NewChainPage, InvitePage, SettingsPage } from '../chains/Chains'
+import { ComposePage } from '../compose/Compose'
+import { Assistant } from './Assistant'
+
+const labels: string[] = ['时刻流','我的链','通知','我']
+const icons: Resource[] = [
+  $r('app.media.nav_house'), $r('app.media.nav_link_2'), $r('app.media.nav_bell'), $r('app.media.nav_user')
+]
+
+@Entry
+@Component
+struct Index {
+  @StorageProp('loggedIn') @Watch('authChanged') loggedIn: boolean = false
+  @StorageProp('foreground') @Watch('poll') foreground: boolean = true
+  @StorageProp('incoming') @Watch('receive') incoming: string = ''
+  @StorageProp('keyboard') @Watch('resize') keyboard: boolean = false
+  @StorageProp('crease') @Watch('resize') crease: Crease = new Crease()
+  @StorageProp('unread') unread: number = 0
+  @State stack: Page[] = Nav.stack
+  @State layout: Layout = new Layout(360,false)
+  @State showAssistant: boolean = false
+  @State openedAssistant: boolean = false
+  @State chainContext: string = ''
+  @State momentContext: string = ''
+  @State failure: string = ''
+  @State ready: boolean = false
+  private widthVp: number = 360
+  private heightVp: number = 0
+  private timer: number = -1
+
+  aboutToAppear(): void {
+    mount(this.getUIContext())
+    theme()
+    Nav.assistant = (chain: string,moment: string) => {
+      this.chainContext = chain
+      this.momentContext = moment
+      this.openedAssistant = true
+      this.showAssistant = true
+    }
+    Nav.closeAssistant = () => {
+      if (!this.showAssistant) return false
+      this.showAssistant = false
+      return true
+    }
+    Nav.render = (pages: Page[]) => {
+      this.stack = pages
+      this.resize()
+    }
+    this.start()
+  }
+
+  private start(): void {
+    this.failure = ''
+    try {
+      if (!api.userId) api.restore()
+      this.ready = true
+      this.poll()
+      this.receive()
+    } catch (e) { this.failure = errorText(e as Error) }
+  }
+
+  aboutToDisappear(): void {
+    clearInterval(this.timer)
+    Nav.render = () => {}
+    Nav.assistant = () => {}
+    Nav.closeAssistant = () => false
+  }
+
+  private authChanged(): void {
+    if (!this.loggedIn) {
+      this.openedAssistant = false
+      this.showAssistant = false
+      inbox.reset()
+    }
+    this.poll()
+    this.receive()
+  }
+
+  private poll(): void {
+    clearInterval(this.timer)
+    if (!this.foreground) return
+    checkUpdate(false)
+    if (!this.loggedIn) return
+    inbox.fetch('poll').catch(() => {})
+    this.timer = setInterval(() => { inbox.fetch('poll').catch(() => {}) },30000)
+  }
+
+  private receive(): void {
+    if (!this.loggedIn || !this.incoming) return
+    const p = deepLink(this.incoming)
+    AppStorage.setOrCreate('incoming','')
+    if (p) Nav.open(p.page,p.id)
+  }
+
+  private resize(): void {
+    this.layout = new Layout(this.widthVp,this.stack.length > 1,this.crease,this.keyboard ? 0 : this.heightVp)
+  }
+
+  onBackPress(): boolean { return this.loggedIn && Nav.back() }
+
+  @Builder
+  page(p: Page) {
+    Column() {
+      Column() {
+        if (p.page === 'feed') {
+          FeedPage()
+        } else if (p.page === 'chains') {
+          ChainsPage()
+        } else if (p.page === 'notifications') {
+          Inbox()
+        } else if (p.page === 'chain') {
+          ChainPage({routeId: p.id})
+        } else if (p.page === 'search') {
+          SearchPage({routeId: p.id})
+        } else if (p.page === 'moment') {
+          MomentPage({routeId: p.id})
+        } else if (p.page === 'memories') {
+          MemoriesPage({routeId: p.id})
+        } else if (p.page === 'recap') {
+          RecapPage({routeId: p.id,extra: p.extra})
+        } else if (p.page === 'settings') {
+          SettingsPage({routeId: p.id,section: p.extra})
+        } else if (p.page === 'newChain') {
+          NewChainPage()
+        } else if (p.page === 'invite') {
+          InvitePage({routeId: p.id})
+        } else if (p.page === 'compose') {
+          ComposePage({routeId: p.id,extra: p.extra})
+        } else {
+          Account({page: p.page})
+        }
+      }.width('100%').constraintSize({maxWidth: 880}).height('100%')
+    }.width(this.layout.widthFor(this.stack,p)).clip(true).backgroundColor(C.bg)
+      .height(this.layout.upper ? (p.key === this.stack[0].key || p.key !== this.stack[this.stack.length-1].key ?
+        this.layout.upper : this.layout.lower) : '100%')
+      .visibility(this.layout.widthFor(this.stack,p) > 0 ? Visibility.Visible : Visibility.None)
+      .margin({
+        right: !this.layout.upper && p.key !== this.stack[this.stack.length-1].key ? this.layout.gap : 0,
+        bottom: this.layout.upper && p.key !== this.stack[this.stack.length-1].key ? this.layout.gap : 0
+      })
+      .enabled(p.key === this.stack[this.stack.length-1].key || !['compose','newChain','settings','profile','password'].includes(this.stack[this.stack.length-1].page))
+  }
+
+  @Builder
+  tab(i: number) {
+    Flex({direction: this.layout.rail > 80 ? FlexDirection.Row : FlexDirection.Column,alignItems: ItemAlign.Center,justifyContent: FlexAlign.Center}) {
+      Stack({alignContent: Alignment.TopEnd}) {
+        Image(icons[i]).width(23).height(23).opacity(this.stack[0].page === tabs[i] ? 1 : 0.68)
+        if (i === 2 && this.unread) {
+          Text(this.unread > 99 ? '99+' : String(this.unread)).fontSize(10).fontColor(C.actionFg).fontWeight(FontWeight.Bold)
+            .padding({left: 4,right: 4}).height(16).constraintSize({minWidth: 16}).borderRadius(8)
+            .textAlign(TextAlign.Center).backgroundColor(C.danger).translate({x: 10,y: -5})
+        }
+      }.margin({right: this.layout.rail > 80 ? 12 : 0})
+      Text(labels[i]).fontColor(this.stack[0].page === tabs[i] ? C.ink : C.muted)
+        .fontWeight(this.stack[0].page === tabs[i] ? FontWeight.Bold : FontWeight.Normal)
+        .fontSize(this.layout.rail > 80 ? 16 : 12).margin({top: this.layout.rail > 80 ? 0 : 3})
+    }.width('100%').height(this.layout.rail > 80 ? 50 : 56).borderRadius(18)
+      .backgroundColor(this.stack[0].page === tabs[i] ? C.fieldBg : Color.Transparent)
+      .onClick(() => Nav.home(tabs[i]))
+  }
+
+  @Builder
+  rail() {
+    Scroll() {
+      Column({space: 10}) {
+        Image($r('app.media.logo')).width(44).height(44).borderRadius(14).margin({top: 14,bottom: 10})
+        ForEach(tabs,(tab: string,i: number) => {
+          this.tab(i)
+        })
+      }.width('100%').padding(8)
+    }.width(this.layout.rail).height('100%').backgroundColor(C.surface).align(Alignment.Top)
+  }
+
+  @Builder
+  pair(start: number) {
+    Row() {
+      Column() { this.tab(start) }.layoutWeight(1)
+      Column() { this.tab(start + 1) }.layoutWeight(1)
+    }.width(!this.layout.upper && this.layout.gap > 1 ? (start === 0 ? this.layout.left : this.layout.right) : '50%')
+  }
+
+  @Builder
+  workspace() {
+    Column() {
+      Flex({direction: this.layout.upper ? FlexDirection.Column : FlexDirection.Row}) {
+        if (this.layout.rail) { this.rail() }
+        ForEach(this.stack,(p: Page) => {
+          this.page(p)
+        },(p: Page) => String(p.key))
+        if (this.layout.right && this.stack.length === 1) {
+          Column() { Side({tab: this.stack[0].page}) }.height(this.layout.lower || '100%').width(this.layout.right)
+            .margin({left: this.layout.upper ? 0 : this.layout.gap,top: this.layout.upper ? this.layout.gap : 0})
+        }
+      }.layoutWeight(1).width('100%').backgroundColor(C.line)
+      if (!this.layout.rail && (this.stack.length === 1 || this.layout.right) && !this.keyboard) {
+        Row() {
+          this.pair(0)
+          this.pair(2)
+        }.width('100%').padding({top: 4,bottom: 4}).backgroundColor(C.surface).justifyContent(FlexAlign.SpaceBetween)
+      }
+    }.width('100%').height('100%')
+  }
+
+  build() {
+    Stack() {
+      if (this.failure) {
+        Column({space: 16}) {
+          Text(this.failure).fontSize(16).fontColor(C.ink)
+          Button('重试').fontColor(C.actionFg).backgroundColor(C.action).onClick(() => this.start())
+        }
+      } else if (!this.ready) {
+        LoadingProgress().color(C.action).width(44)
+      } else if (!this.loggedIn) {
+        Login()
+      } else {
+        this.workspace()
+        if (this.openedAssistant) {
+          Stack({alignContent: Alignment.BottomEnd}) {
+            Column().width('100%').height('100%').backgroundColor('#66232323')
+              .onClick(() => { Nav.closeAssistant() })
+            Column() {
+              Assistant({routeId: this.chainContext, extra: this.momentContext})
+            }.width(this.layout.right ? Math.min(this.layout.right,560) : '100%')
+              .height(this.layout.lower ? this.layout.lower + 64 : this.keyboard ? '100%' : '88%').backgroundColor(C.bg)
+              .borderRadius({topLeft: 22,topRight: 22}).clip(true)
+          }.width('100%').height('100%').visibility(this.showAssistant ? Visibility.Visible : Visibility.None)
+        }
+      }
+    }.width('100%').height('100%').backgroundColor(C.bg)
+      .onAreaChange((_old: Area,area: Area) => {
+        this.heightVp = Number(area.height)
+        this.widthVp = Number(area.width)
+        this.resize()
+      })
+  }
+}
