@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { Layout, Crease, deepLink, NoticeList, Events, Page, pushPage } from '../entry/src/main/ets/core/Model.ts'
+
+test('entry ability respects the system rotation lock switch', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')).module
+  const ability = manifest.abilities.find(a => a.name === manifest.mainElement)
+  assert.equal(ability.orientation, 'auto_rotation_restricted')
+})
 
 test('rotating or folding changes only widths, keeping an editing page and its parent', () => {
   const stack = [new Page('feed'), new Page('moment','1'), new Page('compose','c','1')]

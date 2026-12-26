@@ -7,7 +7,7 @@
       "name": "EntryAbility", "srcEntry": "./ets/entryability/EntryAbility.ets",
       "icon": "$media:logo", "label": "$string:app_name",
       "startWindowIcon": "$media:logo", "startWindowBackground": "$color:bg",
-      "exported": true, "continuable": true, "launchType": "singleton", "orientation": "auto_rotation",
+      "exported": true, "continuable": true, "launchType": "singleton", "orientation": "auto_rotation_restricted",
       "skills": [
         { "actions": ["action.ohos.push.listener"] },
         { "actions": ["plus.aimo.moment.PUSH_OPEN"] },
