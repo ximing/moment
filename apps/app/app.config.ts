@@ -59,7 +59,7 @@ const config: ExpoConfig = {
   splash: {
     image: './assets/splash-icon.png',
     resizeMode: 'contain',
-    backgroundColor: '#ff6b35',
+    backgroundColor: '#ffe0d3',
   },
   ios: { bundleIdentifier: 'com.moment.app', supportsTablet: false },
   android: {
@@ -68,7 +68,7 @@ const config: ExpoConfig = {
     permissions: ['android.permission.REQUEST_INSTALL_PACKAGES'],
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
-      backgroundColor: '#ff6b35',
+      backgroundColor: '#ffe0d3',
     },
   },
   plugins: [
