@@ -36,7 +36,7 @@ export function closeCardBinding(built: CardBinding): void {
   built.file = undefined
 }
 
-export function buildCardBinding(path: string, override?: TodayData): CardBinding {
+export function buildCardBinding(path: string, override?: TodayData, wide: boolean = false): CardBinding {
   let data: TodayData
   if (override) {
     data = override
@@ -67,7 +67,8 @@ export function buildCardBinding(path: string, override?: TodayData): CardBindin
     'target': data.target,
     'imageKey': imageKey,
     'mediaKind': data.mediaKind,
-    'mediaCount': data.mediaCount
+    'mediaCount': data.mediaCount,
+    'wide': wide
   }
   if (file && imageKey) {
     const images: Record<string, number> = {}

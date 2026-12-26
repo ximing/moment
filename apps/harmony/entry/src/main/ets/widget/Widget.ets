@@ -133,7 +133,7 @@ class Cards {
       const forms = await formProvider.getPublishedRunningFormInfos()
       if (data && version !== this.serial) return
       await Promise.all(forms.map(async form => {
-        const built = buildCardBinding(dir, value)
+        const built = buildCardBinding(dir, value, form.dimension === 3)
         try {
           await formProvider.updateForm(form.formId, built.binding)
         } catch {

@@ -11,7 +11,7 @@ struct TodayCard {
   @LocalStorageProp('imageKey') imageKey: string = ''
   @LocalStorageProp('mediaKind') mediaKind: string = ''
   @LocalStorageProp('mediaCount') mediaCount: number = 0
-  @State wide: boolean = false
+  @LocalStorageProp('wide') wide: boolean = false
 
   private open(action: string): void {
     postCardAction(this, {
@@ -73,7 +73,7 @@ struct TodayCard {
           direction: GradientDirection.Bottom,
           colors: [['#38000000', 0.0], ['#00000000', 0.35], ['#C8000000', 1.0]]
         })
-        .hitTestBehavior(HitTestMode.None)
+        .onClick(() => this.open('latest'))
 
       Column() {
         Row({ space: 6 }) {
@@ -262,10 +262,5 @@ struct TodayCard {
     }
       .width('100%')
       .height('100%')
-      .onAreaChange((_old: Area, area: Area) => {
-        const w = Number(area.width)
-        const h = Number(area.height)
-        if (w > 0 && h > 0) this.wide = w > h * 1.35
-      })
   }
 }

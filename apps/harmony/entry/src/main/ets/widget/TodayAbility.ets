@@ -1,5 +1,8 @@
-import { FormExtensionAbility, formBindingData, formProvider } from '@kit.FormKit'
+import { Want } from '@kit.AbilityKit'
+import { FormExtensionAbility, formBindingData, formInfo, formProvider } from '@kit.FormKit'
 import { buildCardBinding, CardBinding, closeCardBinding } from './CardCache'
+
+const DIMENSION_2_4 = 3
 
 export default class TodayAbility extends FormExtensionAbility {
   private pending: CardBinding[] = []
@@ -14,17 +17,27 @@ export default class TodayAbility extends FormExtensionAbility {
     }, 3000)
   }
 
-  onAddForm(): formBindingData.FormBindingData {
-    const built = buildCardBinding(this.context.filesDir)
+  onAddForm(want: Want): formBindingData.FormBindingData {
+    const dim = Number(want.parameters?.['ohos.extra.param.key.form_dimension'] || 0)
+    const built = buildCardBinding(this.context.filesDir, undefined, dim === DIMENSION_2_4)
     this.track(built)
     return built.binding
   }
 
   onUpdateForm(formId: string): void {
-    const built = buildCardBinding(this.context.filesDir)
-    formProvider.updateForm(formId, built.binding)
+    formProvider.getPublishedRunningFormInfos()
+      .then((forms: formInfo.RunningFormInfo[]) => {
+        const matched = forms.find((item: formInfo.RunningFormInfo) => item.formId === formId)
+        return matched ? matched.dimension === DIMENSION_2_4 : false
+      })
+      .catch(() => false)
+      .then((wide: boolean) => {
+        const built = buildCardBinding(this.context.filesDir, undefined, wide)
+        return formProvider.updateForm(formId, built.binding)
+          .catch(() => {})
+          .finally(() => { closeCardBinding(built) })
+      })
       .catch(() => {})
-      .finally(() => { closeCardBinding(built) })
   }
 
   onDestroy(): void {
