@@ -1,3 +1,4 @@
+import { audio } from '@kit.AudioKit'
 import { fileIo } from '@kit.CoreFileKit'
 import { media } from '@kit.MediaKit'
 import { exportMedia, exportPicture, ExportTarget } from './Export'
@@ -9,8 +10,9 @@ function duration(ms: number): string {
 }
 
 // Only allocate a decoder when a user taps a recording. Stop on navigation,
-// backgrounding, or a second recording starting in another pane.
+// backgrounding, audio-focus interruption, or a second recording starting.
 let nextAudioId = 0
+let nextVideoId = 0
 
 @Component
 export struct Recording {
@@ -42,7 +44,7 @@ export struct Recording {
     if (this.loading) return
     this.elapsed = audioPosition(value, this.lengthMs())
     this.dragging = mode !== SliderChangeMode.End && mode !== SliderChangeMode.Click
-    if (!this.dragging && this.player) {
+    if (!this.dragging && this.player && ['prepared', 'playing', 'paused', 'completed'].includes(this.player.state)) {
       try {
         this.player.seek(this.elapsed)
       } catch {
@@ -62,7 +64,15 @@ export struct Recording {
     this.dragging = false
     this.waitingForSeek = false
     this.elapsed = 0
-    if (player) await player.release().catch(() => {})
+    if (player) {
+      try { player.off('audioInterrupt') } catch {}
+      try { player.off('audioOutputDeviceChangeWithInfo') } catch {}
+      try { player.off('error') } catch {}
+      try { player.off('timeUpdate') } catch {}
+      try { player.off('seekDone') } catch {}
+      try { player.off('stateChange') } catch {}
+      await player.release().catch(() => {})
+    }
     if (file) await fileIo.close(file).catch(() => {})
   }
 
@@ -92,8 +102,11 @@ export struct Recording {
     const gen = this.generation
     try {
       if (this.player) {
-        if (this.playing) await this.player.pause()
-        else await this.player.play()
+        if (this.playing && this.player.state === 'playing') {
+          await this.player.pause()
+        } else if (!this.playing && ['prepared', 'paused', 'completed'].includes(this.player.state)) {
+          await this.player.play()
+        }
         return
       }
       this.loading = true
@@ -103,6 +116,29 @@ export struct Recording {
         return
       }
       this.player = player
+      // Per @correctness/audio-interrupt-check, handle audio focus loss and
+      // output device disconnect (e.g. Bluetooth headphones removed).
+      player.on('audioInterrupt', (event: audio.InterruptEvent) => {
+        if (gen !== this.generation) return
+        if (event.forceType === audio.InterruptForceType.INTERRUPT_FORCE) {
+          if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE) {
+            this.playing = false
+          } else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+            this.stop()
+          }
+        } else if (event.forceType === audio.InterruptForceType.INTERRUPT_SHARE &&
+          event.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME &&
+          this.foreground && this.activeAudio === this.ownId && player.state === 'paused') {
+          player.play().catch(() => {})
+        }
+      })
+      player.on('audioOutputDeviceChangeWithInfo', (info: audio.AudioStreamDeviceChangeInfo) => {
+        if (gen !== this.generation) return
+        if (info.changeReason === audio.AudioStreamDeviceChangeReason.REASON_OLD_DEVICE_UNAVAILABLE &&
+          this.playing && player.state === 'playing') {
+          player.pause().catch(() => {})
+        }
+      })
       player.on('error', () => this.fail(gen))
       player.on('timeUpdate', (time: number) => {
         if (gen === this.generation && !this.dragging && !this.loading) this.elapsed = time
@@ -110,7 +146,9 @@ export struct Recording {
       player.on('seekDone', () => {
         if (gen === this.generation && this.waitingForSeek) {
           this.waitingForSeek = false
-          player.play().catch(() => this.fail(gen))
+          if (['prepared', 'paused', 'completed'].includes(player.state)) {
+            player.play().catch(() => this.fail(gen))
+          }
         }
       })
       player.on('stateChange', (state: media.AVPlayerState) => {
@@ -179,14 +217,40 @@ export struct Recording {
 @Component
 export struct Movie {
   @Prop item: MediaItem
+  @Prop lazy: boolean = false
   @State failed: boolean = false
   @State exporting: boolean = false
+  @State mounted: boolean = false
   @StorageProp('topPage') @Watch('pause') topPage: string = 'feed'
   @StorageProp('foreground') @Watch('pause') foreground: boolean = true
+  @StorageLink('activeVideo') @Watch('checkActiveVideo') activeVideo: number = 0
+  private ownVideoId: number = ++nextVideoId
   private controller: VideoController = new VideoController()
 
+  aboutToAppear(): void {
+    this.mounted = !this.lazy
+  }
+
+  private checkActiveVideo(): void {
+    if (this.activeVideo !== this.ownVideoId) {
+      if (this.mounted && !this.failed) {
+        try { this.controller.pause() } catch {}
+      }
+      if (this.lazy && this.mounted) this.mounted = false
+    }
+  }
+
   private pause(): void {
-    if (!this.failed) this.controller.pause()
+    if (this.mounted && !this.failed) {
+      try { this.controller.pause() } catch {}
+    }
+  }
+
+  private activate(): void {
+    AppStorage.setOrCreate('activeAudio', 0)
+    this.activeVideo = this.ownVideoId
+    this.failed = false
+    this.mounted = true
   }
 
   private async save(target: ExportTarget): Promise<void> {
@@ -206,30 +270,70 @@ export struct Movie {
   build() {
     Column({ space: 6 }) {
       if (this.failed) {
-        Text('视频加载失败，点此重试').fontColor(C.danger).padding(16).onClick(() => this.failed = false)
+        Text('视频加载失败，点此重试').fontColor(C.danger).padding(16).onClick(() => this.activate())
+      } else if (!this.mounted) {
+        // Defer native Video/MediaPlayer allocation until tapped when multiple videos appear on one page.
+        Stack() {
+          if (preview(this.item)) {
+            Image(preview(this.item)).width('100%').height('100%').objectFit(ImageFit.Cover)
+              .syncLoad(false).sourceSize({ width: 1080, height: 1080 })
+          }
+          Stack() {
+            Polygon({ width: 18, height: 22 }).points([[0, 0], [18, 11], [0, 22]])
+              .fill(Color.White).margin({ left: 4 })
+          }.width(56).height(56).borderRadius(28).backgroundColor('#80000000')
+          if (this.item.duration) {
+            Column() {
+              Text(Math.floor(this.item.duration / 60) + ':' +
+                String(Math.floor(this.item.duration % 60)).padStart(2, '0'))
+                .fontSize(12).fontColor(Color.White).backgroundColor('#80000000').borderRadius(6)
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+            }.width('100%').height('100%').padding(10).alignItems(HorizontalAlign.End).justifyContent(FlexAlign.End)
+          }
+        }.width('100%').aspectRatio(1.5).borderRadius(16).clip(true).backgroundColor(C.fieldBg)
+          .accessibilityText('播放视频').onClick(() => this.activate())
       } else {
         Video({ src: this.item.url, previewUri: preview(this.item), controller: this.controller })
           .width('100%').aspectRatio(1.5).objectFit(ImageFit.Contain).controls(true)
+          .autoPlay(this.lazy)
           .borderRadius(16).clip(true)
-          .onStart(() => { AppStorage.set('activeAudio', 0) })
+          .onStart(() => {
+            AppStorage.setOrCreate('activeAudio', 0)
+            this.activeVideo = this.ownVideoId
+          })
           .onError(() => { this.failed = true })
-        if (this.item.url.startsWith('http')) {
-          Row({ space: 12 }) {
-            Blank()
-            if (this.exporting) {
-              Text('正在下载视频…').fontSize(13).fontColor(C.muted).height(36)
-            } else {
-              Text('存相册').fontSize(13).fontColor(C.tag).height(36).padding({ left: 6, right: 6 })
-                .accessibilityText('保存视频到相册').onClick(() => this.save('album'))
-              Text('存文件').fontSize(13).fontColor(C.tag).height(36).padding({ left: 6, right: 6 })
-                .accessibilityText('保存视频到文件').onClick(() => this.save('file'))
-              Text('分享').fontSize(13).fontColor(C.accent).height(36).padding({ left: 6, right: 6 })
-                .accessibilityText('分享视频').onClick(() => this.save('share'))
-            }
-          }.width('100%').padding({ right: 4 })
-        }
+      }
+      if (this.item.url.startsWith('http')) {
+        Row({ space: 12 }) {
+          Blank()
+          if (this.exporting) {
+            Text('正在下载视频…').fontSize(13).fontColor(C.muted).height(36)
+          } else {
+            Text('存相册').fontSize(13).fontColor(C.tag).height(36).padding({ left: 6, right: 6 })
+              .accessibilityText('保存视频到相册').onClick(() => this.save('album'))
+            Text('存文件').fontSize(13).fontColor(C.tag).height(36).padding({ left: 6, right: 6 })
+              .accessibilityText('保存视频到文件').onClick(() => this.save('file'))
+            Text('分享').fontSize(13).fontColor(C.accent).height(36).padding({ left: 6, right: 6 })
+              .accessibilityText('分享视频').onClick(() => this.save('share'))
+          }
+        }.width('100%').padding({ right: 4 })
       }
     }.width('100%')
+  }
+}
+
+class PictureSource implements IDataSource {
+  items: MediaItem[] = []
+  private listeners: Set<DataChangeListener> = new Set()
+
+  totalCount(): number { return this.items.length }
+  getData(index: number): MediaItem { return this.items[index] }
+  registerDataChangeListener(listener: DataChangeListener): void { this.listeners.add(listener) }
+  unregisterDataChangeListener(listener: DataChangeListener): void { this.listeners.delete(listener) }
+
+  replace(next: MediaItem[]): void {
+    this.items = next
+    this.listeners.forEach((l: DataChangeListener) => l.onDataReloaded())
   }
 }
 
@@ -250,7 +354,7 @@ struct ZoomImage {
   }
 
   build() {
-    Image(this.url).width('100%').height('100%').objectFit(ImageFit.Contain)
+    Image(this.url).width('100%').height('100%').objectFit(ImageFit.Contain).syncLoad(false)
       .scale({ x: this.zoom, y: this.zoom }).translate({ x: this.dx, y: this.dy })
       .gesture(GestureGroup(GestureMode.Exclusive,
         PinchGesture().onActionStart(() => { this.scaleAtStart = this.zoom })
@@ -282,10 +386,19 @@ struct ZoomImage {
 
 @Component
 export struct Gallery {
-  @Prop pictures: MediaItem[]
+  @Prop @Watch('syncPictures') pictures: MediaItem[]
   @Link visible: boolean
   @Prop index: number
   @State saving: boolean = false
+  private source: PictureSource = new PictureSource()
+
+  aboutToAppear(): void {
+    this.syncPictures()
+  }
+
+  private syncPictures(): void {
+    this.source.replace(this.pictures.slice())
+  }
 
   private async save(target: ExportTarget): Promise<void> {
     if (this.saving || !this.pictures[this.index]) return
@@ -319,13 +432,16 @@ export struct Gallery {
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('关闭')
           .onClick(() => this.visible = false)
       }.width('100%').padding({ left: 16, right: 6, top: 6, bottom: 6 })
+      // Per HarmonyOS Swiper high-performance guide, use LazyForEach + cachedCount(1)
+      // so full-resolution gallery images are decoded on demand instead of all 9 at once.
       Swiper() {
-        ForEach(this.pictures, (picture: MediaItem) => {
+        LazyForEach(this.source, (picture: MediaItem) => {
           Stack() {
             ZoomImage({ url: picture.url })
           }.width('100%').height('100%').clip(true)
-        }, (picture: MediaItem) => picture.id)
-      }.index(this.index).loop(this.pictures.length > 1).indicator(false).layoutWeight(1).width('100%')
+        }, (picture: MediaItem) => picture.id + ':' + picture.url)
+      }.index(this.index).cachedCount(1).loop(this.pictures.length > 1).indicator(false)
+        .layoutWeight(1).width('100%')
         .onChange((i: number) => this.index = i)
       Row({ space: 8 }) {
         Button('分享', { type: ButtonType.Normal }).height(44).borderRadius(12).fontSize(14)

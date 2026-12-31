@@ -18,6 +18,7 @@ export struct Assistant {
   @Prop @Watch('reopen') visit: number = 0
   @Prop routeId: string = ''
   @Prop extra: string = ''
+  @StorageProp('memoryPressure') @Watch('trimMemory') memoryPressure: number = 0
   @State threads: Thread[] = []
   @State messages: Message[] = []
   @State history: boolean = false
@@ -44,6 +45,10 @@ export struct Assistant {
   private autoFollow: boolean = true
 
   aboutToAppear(): void { this.reopen() }
+
+  private trimMemory(): void {
+    this.parsedCache.clear()
+  }
 
   private reopen(): void {
     this.history = false

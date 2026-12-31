@@ -144,6 +144,15 @@ export function mediaColumns(count: number, width: number): number {
   return count === 4 ? 2 : 3
 }
 
+export function chunkMedia(items: MediaItem[], columns: number): MediaItem[][] {
+  const cols = Math.max(1, Math.floor(columns) || 1)
+  const rows: MediaItem[][] = []
+  for (let i = 0; i < items.length; i += cols) {
+    rows.push(items.slice(i, i + cols))
+  }
+  return rows
+}
+
 export function writableChain(chain: Chain): boolean {
   return chain.myRole === 'owner' || chain.myRole === 'editor'
 }

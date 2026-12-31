@@ -4,8 +4,8 @@ import { api, bindContext, C, errorText, mount, toast } from '../core/Core'
 import { Asset, photo, removeAsset, video } from '../compose/Capture'
 import { Chain, chainChoices, describeImport, Draft, ExifInfo, firstExif, ImportMedia, ImportSelection,
   Original } from '../compose/Draft'
-import { createDraftSlot, descriptor, discardStaged, persistAsset, writeDraft } from '../compose/Local'
-import { Slots, uploadQueue } from '../compose/Multipart'
+import { createDraftSlot, descriptor, discardStaged, persistAsset, removeDraft, writeDraft } from '../compose/Local'
+import { AsyncSemaphore, Slots, uploadQueue } from '../compose/Multipart'
 import { upload } from '../compose/Upload'
 import { QUICK_SHARE_ERROR_KEY, QUICK_SHARE_SELECTION_KEY, QUICK_SHARE_SESSION_KEY } from '../share/QuickShareAbility'
 
@@ -97,13 +97,23 @@ struct QuickShare {
     const staged: Asset[] = []
     const exif: ExifInfo[] = []
     try {
-      for (let i = 0; i < this.items.length; i++) {
-        this.busy = '准备 ' + (i + 1) + '/' + this.items.length
-        const item = this.items[i]
+      const results: Array<Asset | undefined> = new Array<Asset | undefined>(this.items.length)
+      const exifSlots: Array<ExifInfo | undefined> = new Array<ExifInfo | undefined>(this.items.length)
+      const limiter = new AsyncSemaphore(2)
+      let done = 0
+      await Promise.all(this.items.map((item: ImportMedia, i: number) => limiter.run(async (): Promise<void> => {
         const info: ExifInfo = {}
         const source = item.kind === 'video' ? await video(item.uri) : await photo(item.uri, true, info)
-        staged.push(await persistAsset(owner, epoch, source, slot))
-        exif.push(info)
+        results[i] = await persistAsset(owner, epoch, source, slot)
+        exifSlots[i] = info
+        done++
+        this.busy = '准备 ' + done + '/' + this.items.length
+      })))
+      for (let i = 0; i < this.items.length; i++) {
+        if (results[i]) {
+          staged.push(results[i]!)
+          exif.push(exifSlots[i] ?? {})
+        }
       }
       const draft = new Draft()
       if (this.chainId) draft.switchChain(this.chainId, this.chains)
@@ -123,6 +133,7 @@ struct QuickShare {
       this.close()
     } catch (e) {
       staged.forEach((a: Asset) => discardStaged(owner, a, slot))
+      try { removeDraft(owner, slot) } catch {}
       toast(errorText(e as Error))
     } finally {
       this.busy = ''
@@ -135,13 +146,23 @@ struct QuickShare {
     this.progress = 0
     const assets: Asset[] = []
     const exif: ExifInfo[] = []
+    const results: Array<Asset | undefined> = new Array<Asset | undefined>(this.items.length)
     try {
-      for (let i = 0; i < this.items.length; i++) {
-        this.busy = '处理 ' + (i + 1) + '/' + this.items.length
-        const entry = this.items[i]
+      const exifSlots: Array<ExifInfo | undefined> = new Array<ExifInfo | undefined>(this.items.length)
+      const limiter = new AsyncSemaphore(2)
+      let done = 0
+      await Promise.all(this.items.map((entry: ImportMedia, i: number) => limiter.run(async (): Promise<void> => {
         const info: ExifInfo = {}
-        assets.push(entry.kind === 'video' ? await video(entry.uri) : await photo(entry.uri, true, info))
-        exif.push(info)
+        results[i] = entry.kind === 'video' ? await video(entry.uri) : await photo(entry.uri, true, info)
+        exifSlots[i] = info
+        done++
+        this.busy = '处理 ' + done + '/' + this.items.length
+      })))
+      for (let i = 0; i < this.items.length; i++) {
+        if (results[i]) {
+          assets.push(results[i]!)
+          exif.push(exifSlots[i] ?? {})
+        }
       }
       const draft = new Draft()
       draft.switchChain(this.chainId, this.chains)
@@ -179,7 +200,7 @@ struct QuickShare {
     } catch (e) {
       toast(errorText(e as Error))
     } finally {
-      assets.forEach((a: Asset) => removeAsset(a))
+      results.forEach((a: Asset | undefined) => { if (a) removeAsset(a) })
       this.busy = ''
     }
   }
@@ -229,6 +250,7 @@ struct QuickShare {
                     Stack({ alignContent: Alignment.BottomStart }) {
                       if (item.kind === 'image') {
                         Image(item.uri).width(72).height(72).objectFit(ImageFit.Cover)
+                          .syncLoad(false).sourceSize({ width: 240, height: 240 })
                       } else {
                         Column() {
                           SymbolGlyph($r('sys.symbol.video')).fontSize(24).fontColor([C.accent])

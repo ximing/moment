@@ -194,7 +194,9 @@ export struct ChainsPage {
           }
           ForEach(this.items, (item: Chain, index: number) => {
             ListItem() { this.itemRow(item, index) }
-          }, (item: Chain, index: number) => index + ':' + JSON.stringify(item))
+          }, (item: Chain, index: number) => [index, item.id, item.name, item.description ?? '', item.myRole,
+            item.memberCount, item.color ?? '', item.icon ?? '', item.avatarUrl ?? '', item.coverUrl ?? '',
+            item.membersPreview.length].join('|'))
         }.padding({ top: 4, left: this.narrow ? 12 : 16, right: this.narrow ? 12 : 16, bottom: 24 })
           .lanes(this.wide && this.items.length > 1 && !this.sorting ? 2 : 1, 12).width('100%').height('100%')
       }.layoutWeight(1).pullToRefresh(!this.sorting).onRefreshing(() => this.reload())

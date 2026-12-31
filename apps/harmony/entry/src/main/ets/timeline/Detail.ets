@@ -34,6 +34,7 @@ struct DetailPhoto {
 
   build() {
     Image(this.freshUrl || this.item.url).objectFit(ImageFit.Contain).width('100%').aspectRatio(this.ratio)
+      .syncLoad(false).sourceSize({ width: 1600, height: 1600 })
       .borderRadius(14).backgroundColor(C.fieldBg).accessibilityText('查看大图')
       .onComplete((event) => {
         if (event) this.ratio = photoRatio(this.item, event.width, event.height)
@@ -214,6 +215,15 @@ export struct MomentPage {
     }
   }
 
+  private videoCount(): number {
+    if (!this.post) return 0
+    let count = 0
+    for (const item of this.post.media) {
+      if (item.mime.startsWith('video/')) count++
+    }
+    return count
+  }
+
   @Builder
   mediaView() {
     ForEach(this.post!.media, (item: MediaItem) => {
@@ -223,7 +233,7 @@ export struct MomentPage {
           this.galleryOpen = true
         } })
       } else if (item.mime.startsWith('video/')) {
-        Movie({ item: item })
+        Movie({ item: item, lazy: this.videoCount() > 1 })
       }
     }, (item: MediaItem) => item.id + item.url)
   }

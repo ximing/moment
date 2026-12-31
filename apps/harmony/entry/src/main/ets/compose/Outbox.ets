@@ -43,11 +43,13 @@ class PublishOutbox {
   private jobs: OutboxJob[] = []
   private running: boolean = false
   private delayId: number = -1
+  private inForeground: boolean = true
+  private backgroundPaused: boolean = false
 
   constructor() {
     setLockedSlotCheck((owner: string, slot: string) => this.ownsSlot(owner, slot))
     network.onReconnect(() => {
-      if (AppStorage.get<boolean>('foreground') === false || !api.userId) return
+      if (!this.inForeground || !api.userId) return
       let resumed = false
       for (const job of this.jobs) {
         if (job.owner === api.userId && job.state === 'failed' && job.networkFailure && !job.autoRetried) {
@@ -64,6 +66,27 @@ class PublishOutbox {
         this.pump()
       }
     })
+  }
+
+  private hasActiveWork(): boolean {
+    return this.running || this.jobs.some((j: OutboxJob) => j.state === 'queued' && j.owner === api.userId)
+  }
+
+  onForeground(): void {
+    this.inForeground = true
+    this.backgroundPaused = false
+    // Release transient suspend-delay immediately on foreground return to preserve daily quota.
+    this.endTransientDelay()
+    if (api.userId) this.pump()
+  }
+
+  onBackground(): void {
+    this.inForeground = false
+    // Per HarmonyOS transient-task guide, request suspend delay inside onBackground
+    // only when active or queued uploads need brief background completion time.
+    if (this.hasActiveWork()) {
+      this.beginTransientDelay()
+    }
   }
 
   private emit(): void {
@@ -88,6 +111,8 @@ class PublishOutbox {
     if (this.delayId !== -1 || !canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) return
     try {
       const info = backgroundTaskManager.requestSuspendDelay('Moment background upload', () => {
+        // Fired ~6 seconds before suspension: stop starting new jobs and cancel promptly.
+        this.backgroundPaused = true
         this.endTransientDelay()
       })
       this.delayId = info.requestId
@@ -101,6 +126,23 @@ class PublishOutbox {
     const id = this.delayId
     this.delayId = -1
     try { backgroundTaskManager.cancelSuspendDelay(id) } catch {}
+  }
+
+  private async hasBackgroundBudget(): Promise<boolean> {
+    if (this.inForeground) return true
+    if (this.backgroundPaused || this.delayId === -1) return false
+    if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) return true
+    try {
+      const remainingMs = await backgroundTaskManager.getRemainingDelayTime(this.delayId)
+      if (remainingMs < 15000) {
+        this.backgroundPaused = true
+        this.endTransientDelay()
+        return false
+      }
+      return true
+    } catch {
+      return true
+    }
   }
 
   enqueue(
@@ -146,6 +188,7 @@ class PublishOutbox {
     job.error = ''
     job.networkFailure = false
     job.autoRetried = false
+    this.backgroundPaused = false
     this.emit()
     this.pump()
   }
@@ -191,14 +234,16 @@ class PublishOutbox {
       this.endTransientDelay()
       return
     }
+    if (!this.inForeground) {
+      if (!await this.hasBackgroundBudget()) return
+    }
     this.running = true
-    this.beginTransientDelay()
     try {
       await this.runJob(next)
     } finally {
       this.running = false
       const more = this.jobs.some((job: OutboxJob) => job.state === 'queued' && job.owner === api.userId)
-      if (more) this.pump()
+      if (more && !this.backgroundPaused) this.pump()
       else this.endTransientDelay()
     }
   }

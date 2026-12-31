@@ -66,6 +66,9 @@ export function resetUploadSession(): void {
   if (current) current.retire()
 }
 
+// Rotate object-storage TLS pool gracefully on Wi-Fi <-> Cellular handoff.
+network.onNetworkChange(() => { resetUploadSession() })
+
 function headerEtag(headers: rcp.ResponseHeaders): string {
   const raw = headers['etag'] ?? headers['ETag'] ?? headers['Etag']
   if (typeof raw === 'string') return raw

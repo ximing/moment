@@ -1,6 +1,6 @@
 import { api, C, Header, errorText } from '../core/Core'
 import { Feedback, MomentCard, resolveCards } from './Cards'
-import { localTime, matchesRecap, Memories, memoryDate, MemoryGroup, Moment, Recap } from './TimelineModel'
+import { localTime, matchesRecap, Memories, memoryDate, MemoryGroup, Moment, momentReuseId, Recap } from './TimelineModel'
 
 @Component
 export struct MemoriesPage {
@@ -11,6 +11,7 @@ export struct MemoriesPage {
   @State loading: boolean = true
   @State error: string = ''
   @State inset: number = 16
+  @State paneWidth: number = 360
   private date: string = ''
   private gen: number = 0
 
@@ -29,10 +30,8 @@ export struct MemoriesPage {
     this.error = ''
     try {
       const data = await api.get<Memories>('/api/memories/today?date=' + encodeURIComponent(this.date))
-      for (const group of data.years) {
-        if (gen !== this.gen) return
-        await resolveCards(group.moments)
-      }
+      if (gen !== this.gen) return
+      await Promise.all(data.years.map((group: MemoryGroup) => resolveCards(group.moments)))
       if (gen === this.gen) this.groups = data.years
     } catch (err) {
       if (gen === this.gen) this.error = errorText(err as Error)
@@ -61,14 +60,22 @@ export struct MemoriesPage {
             }
             ForEach(group.moments, (item: Moment) => {
               ListItem() {
-                MomentCard({ post: item })
+                MomentCard({ post: item, paneWidth: this.paneWidth })
+                  .reuseId(momentReuseId(item, api.userId))
               }
             }, (item: Moment) => item.id)
           }, (group: MemoryGroup) => String(group.year))
-        }.layoutWeight(1).width('100%').padding({ left: this.inset, right: this.inset }).contentEndOffset(24)
+        }.layoutWeight(1).width('100%').padding({ left: this.inset, right: this.inset })
+          .cachedCount(4).contentEndOffset(24)
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
-      .onAreaChange((_old: Area, area: Area) => { this.inset = Number(area.width) < 330 ? 12 : 16 })
+      .onAreaChange((_old: Area, area: Area) => {
+        const w = Number(area.width)
+        if (w <= 0) return
+        this.inset = w < 330 ? 12 : 16
+        const inner = Math.max(200, Math.round(w - this.inset * 2 - 32))
+        if (Math.abs(inner - this.paneWidth) >= 24) this.paneWidth = inner
+      })
   }
 }
 
@@ -87,6 +94,7 @@ export struct RecapPage {
   @State highlightVersion: number = 0
   @State error: string = ''
   @State inset: number = 16
+  @State paneWidth: number = 360
   private gen: number = 0
 
   aboutToDisappear(): void {
@@ -154,15 +162,23 @@ export struct RecapPage {
             }
             ForEach(this.highlights, (post: Moment) => {
               ListItem() {
-                MomentCard({ post: post })
+                MomentCard({ post: post, paneWidth: this.paneWidth })
+                  .reuseId(momentReuseId(post, api.userId))
               }
             }, (post: Moment) => post.id + ':' + this.highlightVersion)
           }
-        }.layoutWeight(1).width('100%').padding({ left: this.inset, right: this.inset }).contentEndOffset(24)
+        }.layoutWeight(1).width('100%').padding({ left: this.inset, right: this.inset })
+          .cachedCount(4).contentEndOffset(24)
       } else {
         LoadingProgress().width(32).height(32).color(C.action)
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
-      .onAreaChange((_old: Area, area: Area) => { this.inset = Number(area.width) < 330 ? 12 : 16 })
+      .onAreaChange((_old: Area, area: Area) => {
+        const w = Number(area.width)
+        if (w <= 0) return
+        this.inset = w < 330 ? 12 : 16
+        const inner = Math.max(200, Math.round(w - this.inset * 2 - 32))
+        if (Math.abs(inner - this.paneWidth) >= 24) this.paneWidth = inner
+      })
   }
 }

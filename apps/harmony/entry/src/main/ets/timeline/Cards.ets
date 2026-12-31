@@ -2,8 +2,8 @@ import { api, C, Nav, toast, errorText, confirmAction } from '../core/Core'
 import { iconFile, iconLabel } from '../core/Icons'
 import { shortTime } from '../core/Time'
 import {
-  Author, canEditMoment, Chain, MediaItem, Moment, Named, preview, Reaction, reactionTotal, resolveMedia, summary,
-  summaryIcon, templatePlace, timeLabel, visuals, mediaColumns
+  Author, canEditMoment, Chain, chunkMedia, MediaItem, Moment, Named, preview, Reaction, reactionTotal, resolveMedia,
+  summary, summaryIcon, templatePlace, timeLabel, visuals, mediaColumns
 } from './TimelineModel'
 import { Recording } from './Playback'
 
@@ -87,6 +87,7 @@ export struct Avatar {
         .fontWeight(FontWeight.Medium).fontColor(C.accent)
       if (this.person.avatarUrl && this.person.avatarUrl !== this.failedUrl) {
         Image(this.person.avatarUrl).width('100%').height('100%').objectFit(ImageFit.Cover)
+          .syncLoad(false).sourceSize({ width: 128, height: 128 })
           .onError(() => { this.failedUrl = this.person.avatarUrl ?? '' })
       }
     }.width(this.diameter).height(this.diameter).borderRadius(this.diameter / 2).backgroundColor(C.wash)
@@ -174,7 +175,7 @@ export struct MomentBody {
   @Prop chain: Chain | undefined = undefined
   @Prop detail: boolean = false
   @Prop originName: string = ''
-  @State mediaWidth: number = 0
+  @Prop paneWidth: number = 360
   onPerson: (p: Named) => void = () => {}
   onPlace: (label: string) => void = () => {}
 
@@ -185,13 +186,17 @@ export struct MomentBody {
         Thumbnail({ item: items[0] })
       }.width('100%').aspectRatio(Math.max(0.85, Math.min(2, (items[0].width || 4) / (items[0].height || 3))))
     } else if (items.length > 1) {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(items, (entry: MediaItem) => {
-          Stack() {
-            Thumbnail({ item: entry })
-          }.width((100 / mediaColumns(items.length, this.mediaWidth)).toFixed(2) + '%').aspectRatio(1).padding(2)
-        }, (entry: MediaItem) => entry.id)
-      }.width('100%').onAreaChange((_old: Area, area: Area) => { this.mediaWidth = Number(area.width) })
+      Column() {
+        ForEach(chunkMedia(items, mediaColumns(items.length, this.paneWidth)), (row: MediaItem[]) => {
+          Row() {
+            ForEach(row, (entry: MediaItem) => {
+              Stack() {
+                Thumbnail({ item: entry })
+              }.width((100 / mediaColumns(items.length, this.paneWidth)).toFixed(2) + '%').aspectRatio(1).padding(2)
+            }, (entry: MediaItem) => entry.id)
+          }.width('100%')
+        }, (row: MediaItem[]) => row.map((entry: MediaItem) => entry.id).join(','))
+      }.width('100%')
     }
   }
 
@@ -304,6 +309,10 @@ export struct MomentBody {
   }
 }
 
+// Per @performance/hp-arkui-replace-nested-reusable-component-by-builder and
+// @performance/hp-arkui-use-object-link-to-replace-prop, render card body via
+// @Builder directly inside @Reusable MomentCard to eliminate one full custom
+// component layer and redundant @Prop deep copies on every scrolled card.
 @Reusable
 @Component
 export struct MomentCard {
@@ -311,6 +320,7 @@ export struct MomentCard {
   @Prop originName: string = ''
   @Prop chain: Chain | undefined = undefined
   @Prop filterable: boolean = false
+  @Prop paneWidth: number = 360
   personAction: (person: Named) => void = () => {}
   placeAction: (label: string) => void = () => {}
 
@@ -319,6 +329,7 @@ export struct MomentCard {
     this.originName = typeof params['originName'] === 'string' ? params['originName'] as string : ''
     this.chain = params['chain'] as Chain | undefined
     this.filterable = params['filterable'] === true
+    if (typeof params['paneWidth'] === 'number') this.paneWidth = params['paneWidth'] as number
   }
 
   @Builder
@@ -334,25 +345,141 @@ export struct MomentCard {
   }
 
   @Builder
+  cardAttachments(items: MediaItem[]) {
+    if (items.length === 1) {
+      Stack() {
+        Thumbnail({ item: items[0] })
+      }.width('100%').aspectRatio(Math.max(0.85, Math.min(2, (items[0].width || 4) / (items[0].height || 3))))
+    } else if (items.length > 1) {
+      Column() {
+        ForEach(chunkMedia(items, mediaColumns(items.length, this.paneWidth)), (row: MediaItem[]) => {
+          Row() {
+            ForEach(row, (entry: MediaItem) => {
+              Stack() {
+                Thumbnail({ item: entry })
+              }.width((100 / mediaColumns(items.length, this.paneWidth)).toFixed(2) + '%').aspectRatio(1).padding(2)
+            }, (entry: MediaItem) => entry.id)
+          }.width('100%')
+        }, (row: MediaItem[]) => row.map((entry: MediaItem) => entry.id).join(','))
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  cardLabels() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+      ForEach(this.post.persons, (p: Named) => {
+        Text('@' + p.name + (p.source === 'ai' ? ' · AI' : '')).fontSize(13).fontColor(C.accent)
+          .constraintSize({ minHeight: 40 }).padding({ right: 12 })
+          .onClick(() => this.filterable ? this.personAction(p) : this.open())
+      }, (p: Named) => p.id + p.name)
+      if (this.post.place?.name) {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.local')).fontSize(15).fontColor([C.subtle])
+          Text(this.post.place!.name).fontSize(13).fontColor(C.muted).lineHeight(19).flexShrink(1)
+        }.constraintSize({ minHeight: 40, maxWidth: '100%' }).padding({ right: 12 })
+          .onClick(() => this.filterable ? this.placeAction(this.post.place!.name!) : this.open())
+      }
+      if (templatePlace(this.post)) {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.local')).fontSize(15).fontColor([C.subtle])
+          Text(templatePlace(this.post)).fontSize(13).fontColor(C.muted).lineHeight(19).flexShrink(1)
+        }.constraintSize({ minHeight: 22, maxWidth: '100%' }).padding({ right: 12 })
+      }
+      ForEach(this.post.tags, (tag: Named) => {
+        Text('#' + tag.name).fontSize(13).lineHeight(22).fontColor(C.muted).padding({ right: 12 })
+      }, (tag: Named) => tag.id + tag.name)
+    }.width('100%')
+      .margin({
+        top: this.post.persons.length || this.post.place?.name ? -7 : 0,
+        bottom: this.post.persons.length || this.post.place?.name ? -7 : 0
+      })
+  }
+
+  @Builder
+  cardInteractions() {
+    Row({ space: 10 }) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        ForEach(this.post.reactions, (r: Reaction) => {
+          Row({ space: 4 }) {
+            TimelineIcon({ value: r.emoji, iconSize: 18 })
+            Text(String(r.count) + (this.post.reactions.length === 1 ? ' 次回应' : ''))
+              .fontSize(13).fontColor(this.post.myReaction === r.emoji ? C.accent : C.muted)
+          }.height(22).margin({ right: 8 })
+        }, (r: Reaction) => r.emoji + r.count)
+        if (this.post.reactions.length > 1) {
+          Text(reactionTotal(this.post) + ' 次回应').fontSize(13).fontColor(C.muted).height(22)
+        }
+      }.layoutWeight(1)
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.message')).fontSize(17).fontColor([C.subtle])
+        Text(this.post.commentCount ? this.post.commentCount + ' 条评论' : '写评论')
+          .fontSize(13).fontColor(C.muted)
+      }
+    }.width('100%').padding({ top: 8 }).border({ width: { top: 1 }, color: C.line })
+  }
+
+  @Builder
   content() {
-    Column() {
-      MomentBody({ item: this.post, chain: this.chain, originName: this.originName,
-        onPerson: (person: Named) => this.filterable ? this.personAction(person) : this.open(),
-        onPlace: (label: string) => this.filterable ? this.placeAction(label) : this.open() })
-    }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 12 }).borderRadius(16).backgroundColor(C.surface)
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Avatar({ person: this.post.author })
+        Column({ space: 3 }) {
+          Text(this.post.author.nickname).fontWeight(FontWeight.Medium).fontSize(15).fontColor(C.ink)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(timeLabel(this.post, shortTime(this.post.happenedAt, this.post.happenedTzOffset), this.chain))
+            .fontColor(C.muted).fontSize(12).lineHeight(17)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.originName && !this.post.payload?.mood) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.link')).fontSize(15).fontColor([C.subtle])
+            Text(this.originName).fontSize(13).fontColor(C.muted).flexShrink(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.constraintSize({ maxWidth: '39%' })
+        }
+        if (this.post.payload?.mood) {
+          TimelineIcon({ value: this.post.payload!.mood!, iconSize: 21 })
+        }
+      }.width('100%')
+      ForEach(this.post.media.filter((entry: MediaItem) => entry.mime.startsWith('audio/')), (entry: MediaItem) => {
+        Recording({ item: entry })
+      }, (entry: MediaItem) => entry.url)
+      if (this.post.transcriptionStatus === 'pending') {
+        Text('语音转写中…').fontSize(12).fontColor(C.muted)
+      }
+      if (this.post.content) {
+        Text(this.post.content).fontSize(16).lineHeight(25).fontColor(C.ink).width('100%')
+          .copyOption(CopyOptions.None)
+      }
+      if (this.post.transcript && this.post.transcript !== this.post.content) {
+        Text('原始转写 · ' + this.post.transcript).fontSize(14).lineHeight(22).fontColor(C.muted)
+      }
+      this.cardAttachments(visuals(this.post))
+      if (summary(this.post, this.chain)) {
+        Row({ space: 6 }) {
+          if (summaryIcon(this.post, this.chain)) {
+            TimelineIcon({ value: summaryIcon(this.post, this.chain), iconSize: 18 })
+          }
+          Text(summary(this.post, this.chain)).fontSize(14).fontColor(C.focus).layoutWeight(1)
+        }.width('100%')
+      }
+      if (this.post.persons.length || this.post.tags.length || this.post.place?.name || this.post.payload?.geo?.place_name) {
+        this.cardLabels()
+      }
+      this.cardInteractions()
+    }.width('100%').alignItems(HorizontalAlign.Start)
+      .padding({ left: 16, right: 16, top: 14, bottom: 12 }).borderRadius(16).backgroundColor(C.surface)
       .border({ width: 1, color: C.line })
       .onClick(() => this.open())
   }
 
   build() {
-    Column() {
-      if (canEditMoment(this.post, api.userId)) {
-        Column() {
-          this.content()
-        }.width('100%').bindContextMenu(this.menu, ResponseType.LongPress)
-      } else {
+    if (canEditMoment(this.post, api.userId)) {
+      Column() {
         this.content()
-      }
-    }.width('100%')
+      }.width('100%').bindContextMenu(this.menu, ResponseType.LongPress)
+    } else {
+      this.content()
+    }
   }
 }

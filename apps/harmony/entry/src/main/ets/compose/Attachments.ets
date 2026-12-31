@@ -306,6 +306,7 @@ export struct Attachments {
     Stack({ alignContent: Alignment.TopEnd }) {
       if (uri) {
         Image(uri).width('100%').height('100%').objectFit(ImageFit.Cover)
+          .syncLoad(false).sourceSize({ width: 320, height: 320 })
       } else {
         Text(videoItem ? '视频' : '原图片').fontSize(13).fontColor(C.muted)
           .width('100%').height('100%').textAlign(TextAlign.Center)

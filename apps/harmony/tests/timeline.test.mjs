@@ -6,7 +6,7 @@ import {
   recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime,
   photoRatio, timeLabel, reactionTotal, canEditMoment, commentRows, summaryIcon, memoryDate, matchesRecap,
   retainContent, previousResults, TimelineRows, writableChain, compactPane, mediaColumns, headerCompose, MemoryIndex,
-  groupMediaWall, buildMediaWallRows, momentReuseId, mapBoundsOf, sanitizeCachedMoments
+  groupMediaWall, buildMediaWallRows, chunkMedia, momentReuseId, mapBoundsOf, sanitizeCachedMoments
 } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 
 test('feed and chain URLs use snake_case and encode the location and opaque cursor once', () => {
@@ -390,4 +390,7 @@ test('media wall groups photos and videos by month, excludes audio, and map boun
   assert.equal(momentReuseId({ author: { id: 'u1' }, media: [] }, 'u1'), 'e-0-n')
   assert.equal(momentReuseId({ author: { id: 'u2' }, media: [{ mime: 'image/jpeg' }] }, 'u1'), 'r-1-n')
   assert.equal(momentReuseId({ author: { id: 'u1' }, media: [{ mime: 'audio/mp4' }, { mime: 'image/jpeg' }, { mime: 'video/mp4' }] }, 'u1'), 'e-n-a')
+
+  const chunks = chunkMedia([{ id: '1' }, { id: '2' }, { id: '3' }, { id: '4' }, { id: '5' }], 3)
+  assert.deepEqual(chunks.map(r => r.map(x => x.id)), [['1', '2', '3'], ['4', '5']])
 })

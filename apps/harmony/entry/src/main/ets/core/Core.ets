@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit'
 import { rcp } from '@kit.RemoteCommunicationKit'
 import { UIContext } from '@kit.ArkUI'
 import { Session, Profile, response, RequestError } from './Session'
+import { network } from './Network'
 import { SecureStore } from './Vault'
 import { Page, pushPage, tabs, TabPages } from './Model'
 import { COPY, validationHint } from './Errors'
@@ -64,6 +65,9 @@ function httpSession(): ManagedSession {
   if (!sharedSession) sharedSession = new ManagedSession()
   return sharedSession
 }
+// On Wi-Fi <-> Cellular handoff, retire the old pool gracefully (in-flight
+// requests finish, new requests immediately bind to the new network interface).
+network.onNetworkChange(() => { resetHttpSession() })
 export function toast(message: string): void {
   try { ui.getPromptAction().showToast({ message: message, duration: 2200 }) } catch {}
 }

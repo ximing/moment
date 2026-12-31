@@ -1,8 +1,11 @@
 import { callbackPrefix } from '../core/LoginAttempt'
 import { UIAbility, Want, AbilityConstant, wantConstant, Configuration } from '@kit.AbilityKit'
+import { resetHttpSession } from '../core/Core'
 import { network } from '../core/Network'
 import { push } from '../push/Push'
-import { receiveCompose, exportCompose } from '../compose/Bridge'
+import { receiveCompose, exportCompose, invalidateDraftCountCache } from '../compose/Bridge'
+import { outbox } from '../compose/Outbox'
+import { resetUploadSession } from '../compose/Upload'
 import { widgetLinkFromWant } from '../widget/Today'
 import { display, window } from '@kit.ArkUI'
 import { Crease, deepLink } from '../core/Model'
@@ -26,8 +29,30 @@ export default class EntryAbility extends UIAbility {
     params[wantConstant.Params.SUPPORT_CONTINUE_PAGE_STACK_KEY] = false
     return exportCompose(params) ? AbilityConstant.OnContinueResult.AGREE : AbilityConstant.OnContinueResult.REJECT
   }
-  onForeground(): void { AppStorage.setOrCreate('foreground',true) }
-  onBackground(): void { AppStorage.setOrCreate('foreground',false) }
+  onForeground(): void {
+    AppStorage.setOrCreate('foreground', true)
+    outbox.onForeground()
+  }
+  onBackground(): void {
+    AppStorage.setOrCreate('foreground', false)
+    outbox.onBackground()
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    // Per HarmonyOS memory optimization guide, release caches and idle pools
+    // under LOW / CRITICAL memory pressure to avoid Pss Kill.
+    if (level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW ||
+      level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL) {
+      AppStorage.setOrCreate('memoryPressure', Date.now())
+      invalidateDraftCountCache()
+      resetHttpSession()
+      resetUploadSession()
+    }
+    if (level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL) {
+      AppStorage.setOrCreate('activeAudio', 0)
+      AppStorage.setOrCreate('activeVideo', 0)
+    }
+  }
 
   private receive(want: Want, launch: AbilityConstant.LaunchParam): void {
     if (want.uri?.startsWith(callbackPrefix)) {

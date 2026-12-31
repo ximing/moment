@@ -390,24 +390,41 @@ struct Index {
   }
 
   @Builder
+  tabIcon(i: number) {
+    Stack({alignContent: Alignment.TopEnd}) {
+      SymbolGlyph(this.stack[0].page === tabs[i] ? activeIcons[i] : icons[i]).fontSize(21)
+        .fontColor([this.stack[0].page === tabs[i] ? C.accent : C.muted])
+      if (i === 2 && this.unread) {
+        Text(this.unread > 99 ? '99+' : String(this.unread)).fontSize(10).fontColor(C.surface).fontWeight(FontWeight.Medium)
+          .padding({left: 4,right: 4}).height(16).constraintSize({minWidth: 16}).borderRadius(8)
+          .textAlign(TextAlign.Center).backgroundColor(C.danger).translate({x: 10,y: -5})
+      }
+    }.margin({right: this.layout.rail > 80 ? 12 : 0})
+  }
+
+  @Builder
   tab(i: number) {
-    Flex({direction: this.layout.rail > 80 ? FlexDirection.Row : FlexDirection.Column,alignItems: ItemAlign.Center,justifyContent: FlexAlign.Center}) {
-      Stack({alignContent: Alignment.TopEnd}) {
-        SymbolGlyph(this.stack[0].page === tabs[i] ? activeIcons[i] : icons[i]).fontSize(21)
-          .fontColor([this.stack[0].page === tabs[i] ? C.accent : C.muted])
-        if (i === 2 && this.unread) {
-          Text(this.unread > 99 ? '99+' : String(this.unread)).fontSize(10).fontColor(C.surface).fontWeight(FontWeight.Medium)
-            .padding({left: 4,right: 4}).height(16).constraintSize({minWidth: 16}).borderRadius(8)
-            .textAlign(TextAlign.Center).backgroundColor(C.danger).translate({x: 10,y: -5})
-        }
-      }.margin({right: this.layout.rail > 80 ? 12 : 0})
-      Text(labels[i]).fontColor(this.stack[0].page === tabs[i] ? C.accent : C.muted)
-        .fontWeight(this.stack[0].page === tabs[i] ? FontWeight.Medium : FontWeight.Normal)
-        .fontSize(this.layout.rail > 80 ? 15 : 11).margin({top: this.layout.rail > 80 ? 0 : 4})
-    }.width('100%').height(this.layout.rail > 80 ? 46 : 56).borderRadius(16)
-      .backgroundColor(this.layout.rail && this.stack[0].page === tabs[i] ? C.wash : Color.Transparent)
-      .accessibilityText(i === 2 && this.unread ? labels[i] + '，' + this.unread + ' 条未读' : labels[i]).accessibilityGroup(true)
-      .onClick(() => Nav.home(tabs[i]))
+    if (this.layout.rail > 80) {
+      Row() {
+        this.tabIcon(i)
+        Text(labels[i]).fontColor(this.stack[0].page === tabs[i] ? C.accent : C.muted)
+          .fontWeight(this.stack[0].page === tabs[i] ? FontWeight.Medium : FontWeight.Normal)
+          .fontSize(15)
+      }.width('100%').height(46).borderRadius(16).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+        .backgroundColor(this.stack[0].page === tabs[i] ? C.wash : Color.Transparent)
+        .accessibilityText(i === 2 && this.unread ? labels[i] + '，' + this.unread + ' 条未读' : labels[i]).accessibilityGroup(true)
+        .onClick(() => Nav.home(tabs[i]))
+    } else {
+      Column() {
+        this.tabIcon(i)
+        Text(labels[i]).fontColor(this.stack[0].page === tabs[i] ? C.accent : C.muted)
+          .fontWeight(this.stack[0].page === tabs[i] ? FontWeight.Medium : FontWeight.Normal)
+          .fontSize(11).margin({top: 4})
+      }.width('100%').height(56).borderRadius(16).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+        .backgroundColor(this.layout.rail && this.stack[0].page === tabs[i] ? C.wash : Color.Transparent)
+        .accessibilityText(i === 2 && this.unread ? labels[i] + '，' + this.unread + ' 条未读' : labels[i]).accessibilityGroup(true)
+        .onClick(() => Nav.home(tabs[i]))
+    }
   }
 
   @Builder
@@ -438,6 +455,8 @@ struct Index {
   @Builder
   workspace() {
     Column() {
+      // Keep a single Flex container so switching between side-by-side and
+      // tabletop (half-folded) orientation never unmounts live editor instances.
       Flex({direction: this.layout.upper ? FlexDirection.Column : FlexDirection.Row}) {
         if (this.layout.rail) { this.rail() }
         ForEach(this.mountedPages,(p: Page) => {

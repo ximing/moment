@@ -6,7 +6,7 @@ import { rcp } from '@kit.RemoteCommunicationKit'
 import { api, context, toast } from '../core/Core'
 import { transientFailure } from '../core/Session'
 import { Moment, resolveMedia } from '../timeline/TimelineModel'
-import { buildCardBinding, cacheCard, clearCover, closeCardBinding, coverPath, hasCover } from './CardCache'
+import { buildCardBinding, cacheCardAsync, clearCover, closeCardBinding, coverPath, hasCover } from './CardCache'
 import { cardMediaUrl, cardSnapshot, emptyCard, today, TodayData } from './Today'
 
 interface Recent { moments: Moment[] }
@@ -102,14 +102,14 @@ class Cards {
       request.destination = dest
       const res = await session.fetch(request)
       if (res.statusCode !== 200 || owner !== api.userId || version !== this.serial) return ''
-      const size = fileIo.statSync(rawTmp).size
+      const size = (await fileIo.stat(rawTmp)).size
       if (size <= 0) return ''
       if (size <= MAX_CARD_IMAGE_BYTES) {
-        fileIo.renameSync(rawTmp, target)
+        await fileIo.rename(rawTmp, target)
       } else {
         const ok = await shrinkCover(rawTmp, packedTmp)
         if (!ok || owner !== api.userId || version !== this.serial) return ''
-        fileIo.renameSync(packedTmp, target)
+        await fileIo.rename(packedTmp, target)
       }
       this.cachedCoverOwner = owner
       this.cachedCoverUrl = url
@@ -118,8 +118,8 @@ class Cards {
       return ''
     } finally {
       session?.close()
-      try { if (fileIo.accessSync(rawTmp)) fileIo.unlinkSync(rawTmp) } catch {}
-      try { if (fileIo.accessSync(packedTmp)) fileIo.unlinkSync(packedTmp) } catch {}
+      await fileIo.unlink(rawTmp).catch(() => {})
+      await fileIo.unlink(packedTmp).catch(() => {})
     }
   }
 
@@ -127,9 +127,10 @@ class Cards {
   private publish(version: number, data?: TodayData): void {
     if (version !== this.serial) return
     const dir = context().filesDir
-    try { cacheCard(dir, data) } catch {}
     const value = data || emptyCard()
     this.writing = this.writing.then(async () => {
+      if (data && version !== this.serial) return
+      await cacheCardAsync(dir, data)
       const forms = await formProvider.getPublishedRunningFormInfos()
       if (data && version !== this.serial) return
       await Promise.all(forms.map(async form => {

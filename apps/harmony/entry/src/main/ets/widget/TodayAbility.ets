@@ -4,17 +4,23 @@ import { buildCardBinding, CardBinding, closeCardBinding } from './CardCache'
 
 const DIMENSION_2_4 = 3
 
+interface PendingBinding {
+  built: CardBinding
+  timer: number
+}
+
 export default class TodayAbility extends FormExtensionAbility {
-  private pending: CardBinding[] = []
+  private pending: PendingBinding[] = []
 
   private track(built: CardBinding): void {
     if (!built.file) return
-    this.pending.push(built)
+    const entry: PendingBinding = { built: built, timer: -1 }
     // Keep the fd alive long enough for formrenderservice to read across IPC after onAddForm returns.
-    setTimeout(() => {
+    entry.timer = setTimeout(() => {
       closeCardBinding(built)
-      this.pending = this.pending.filter((item: CardBinding) => item !== built)
+      this.pending = this.pending.filter((item: PendingBinding) => item !== entry)
     }, 3000)
+    this.pending.push(entry)
   }
 
   onAddForm(want: Want): formBindingData.FormBindingData {
@@ -40,9 +46,12 @@ export default class TodayAbility extends FormExtensionAbility {
       .catch(() => {})
   }
 
+  onRemoveForm(_formId: string): void {}
+
   onDestroy(): void {
-    for (let i = 0; i < this.pending.length; i++) {
-      closeCardBinding(this.pending[i])
+    for (const entry of this.pending) {
+      clearTimeout(entry.timer)
+      closeCardBinding(entry.built)
     }
     this.pending = []
   }

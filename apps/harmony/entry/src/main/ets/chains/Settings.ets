@@ -620,7 +620,7 @@ export struct SettingsPage {
               else if (this.tripIndex > i) this.tripIndex--
             })
           }.width('100%').padding({ top: 8, bottom: 8 })
-        }, (trip: Trip, i: number) => String(i) + JSON.stringify(trip))
+        }, (trip: Trip, i: number) => [i, trip.name, trip.start, trip.end, trip.cover_media_id ?? ''].join('|'))
       }.width('100%').padding({ left: 16, right: 8 }).backgroundColor(C.surface).borderRadius(16)
         .border({ color: C.line, width: 1 })
     }
@@ -725,7 +725,7 @@ export struct SettingsPage {
                 .accessibilityText('管理成员' + member.nickname).onClick(() => this.manageMember(member))
             }
           }.width('100%').constraintSize({ minHeight: 56 })
-        }, (member: Member, index: number) => index + ':' + JSON.stringify(member))
+        }, (member: Member, index: number) => [index, member.userId, member.role, member.nickname, member.avatarUrl ?? ''].join('|'))
       }.width('100%').backgroundColor(C.surface).borderRadius(16)
         .padding({ left: 14, right: 14 }).border({ color: C.line, width: 1 })
     }

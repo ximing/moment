@@ -160,6 +160,7 @@ struct Timeline {
   @State rowCount: number = 0
   @State wallCount: number = 0
   @State wallColumns: number = 3
+  @State paneWidth: number = 360
   @State tripRows: Moment[] = []
   @State compact: boolean = false
   @State filterMenu: boolean = true
@@ -856,6 +857,7 @@ struct Timeline {
         ListItem() {
           MomentCard({ post: m, chain: this.chain, filterable: true,
             originName: this.chainNames.get(m.chainId) ?? '',
+            paneWidth: this.paneWidth,
             personAction: this.handlePersonFilter,
             placeAction: this.handlePlaceFilter })
             .reuseId(momentReuseId(m, api.userId))
@@ -951,7 +953,10 @@ struct Timeline {
         const width = Number(area.width)
         const height = Number(area.height)
         if (width <= 0 || height <= 0) return
-        this.inset = width < 330 ? 12 : 16
+        const nextInset = width < 330 ? 12 : 16
+        this.inset = nextInset
+        const innerWidth = Math.max(200, Math.round(width - nextInset * 2 - 32))
+        if (Math.abs(innerWidth - this.paneWidth) >= 24) this.paneWidth = innerWidth
         this.compact = compactPane(width, height)
         this.filterMenu = width < 480
         this.writeInHeader = headerCompose(this.mode, width, height)

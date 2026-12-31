@@ -102,3 +102,29 @@ export function cacheCard(path: string, data?: TodayData): void {
     try { fileIo.unlinkSync(next) } catch {}
   }
 }
+
+export async function cacheCardAsync(path: string, data?: TodayData): Promise<void> {
+  const target = path + DATA_NAME
+  const next = target + '.new'
+  let file: fileIo.File | undefined = undefined
+  try {
+    if (!data) {
+      clearCover(path)
+      await fileIo.unlink(target).catch(() => {})
+      await fileIo.unlink(next).catch(() => {})
+      return
+    }
+    if (!data.imageKey) clearCover(path)
+    file = await fileIo.open(next, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY)
+    await fileIo.write(file.fd, JSON.stringify(data))
+    await fileIo.close(file)
+    file = undefined
+    await fileIo.rename(next, target)
+  } catch {
+    clearCover(path)
+    await fileIo.unlink(target).catch(() => {})
+    await fileIo.unlink(next).catch(() => {})
+  } finally {
+    if (file) await fileIo.close(file).catch(() => {})
+  }
+}
