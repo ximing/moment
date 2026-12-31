@@ -17,7 +17,7 @@ assert.equal(app.targetAPIVersion % 1000,22)
 assert.equal(entry.mainElement,'EntryAbility')
 assert.deepEqual(new Set(entry.deviceTypes),new Set(['phone','tablet']))
 assert.deepEqual(new Set(entry.requestPermissions.map(p=>p.name.replace('ohos.permission.',''))),
-  new Set(['INTERNET','MICROPHONE','APPROXIMATELY_LOCATION','LOCATION']))
+  new Set(['INTERNET','GET_NETWORK_INFO','MICROPHONE','APPROXIMATELY_LOCATION','LOCATION']))
 const links = entry.abilities.flatMap(a => a.skills).flatMap(s => s.uris || [])
 assert.ok(links.some(u=>u.scheme==='moment' && u.host==='invites'))
 const ability = entry.abilities.find(a=>a.name===entry.mainElement)

@@ -351,7 +351,7 @@ export struct Account {
     if (!this.old) { toast('请输入旧密码'); return }
     if (this.next.length < 8) { toast('新密码至少需要 8 位'); return }
     if (this.next !== this.again) { toast('两次输入的新密码不一致'); return }
-    if (hasDraft() && !await confirmAction('修改密码并退出？','这台设备上的草稿将清除，请先保存需要的内容。','继续')) return
+    if (hasDraft(undefined, true) && !await confirmAction('修改密码并退出？','这台设备上的草稿将清除，请先保存需要的内容。','继续')) return
     this.busy = true
     try {
       const body: Record<string,string> = { 'oldPassword': this.old, 'newPassword': this.next }
@@ -367,7 +367,7 @@ export struct Account {
   }
 
   private async signOut(): Promise<void> {
-    if (await confirmAction('退出登录',hasDraft() ? '退出后将清除这台设备上的未发布草稿。' : '下次使用时刻时需要重新登录。','退出')) {
+    if (await confirmAction('退出登录',hasDraft(undefined, true) ? '退出后将清除这台设备上的未发布草稿。' : '下次使用时刻时需要重新登录。','退出')) {
       const epoch = api.epoch
       await push.disable()
       try { if (epoch === api.epoch) api.logout() } catch (e) { toast(errorText(e as Error)) }

@@ -1,9 +1,10 @@
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
 import { api, errorText, Nav, toast } from '../core/Core'
+import { network } from '../core/Network'
 import { RequestError } from '../core/Session'
 import { Asset } from './Capture'
 import { Original, Payload } from './Draft'
-import { removeDraft } from './Local'
+import { notifyDraftLockChanged, removeDraft, setLockedSlotCheck } from './Local'
 import { PosterUpload, Slots, uploadQueue } from './Multipart'
 import { upload } from './Upload'
 
@@ -20,6 +21,9 @@ export interface OutboxJob {
   state: 'queued' | 'uploading' | 'publishing' | 'failed'
   percent: number
   error: string
+  networkFailure: boolean
+  autoRetried: boolean
+  uploadedMedia: Record<string, string>
   posterCache: PosterUpload
 }
 
@@ -39,6 +43,28 @@ class PublishOutbox {
   private jobs: OutboxJob[] = []
   private running: boolean = false
   private delayId: number = -1
+
+  constructor() {
+    setLockedSlotCheck((owner: string, slot: string) => this.ownsSlot(owner, slot))
+    network.onReconnect(() => {
+      if (AppStorage.get<boolean>('foreground') === false || !api.userId) return
+      let resumed = false
+      for (const job of this.jobs) {
+        if (job.owner === api.userId && job.state === 'failed' && job.networkFailure && !job.autoRetried) {
+          job.autoRetried = true
+          job.epoch = api.epoch
+          job.state = 'queued'
+          job.error = ''
+          job.networkFailure = false
+          resumed = true
+        }
+      }
+      if (resumed) {
+        this.emit()
+        this.pump()
+      }
+    })
+  }
 
   private emit(): void {
     const active = this.jobs.find((j: OutboxJob) => j.owner === api.userId)
@@ -101,8 +127,12 @@ class PublishOutbox {
       state: 'queued',
       percent: 0,
       error: '',
+      networkFailure: false,
+      autoRetried: false,
+      uploadedMedia: {},
       posterCache: new PosterUpload()
     })
+    notifyDraftLockChanged()
     this.emit()
     this.pump()
     return id
@@ -113,8 +143,9 @@ class PublishOutbox {
     if (!job || job.state !== 'failed') return
     job.epoch = api.epoch
     job.state = 'queued'
-    job.percent = 0
     job.error = ''
+    job.networkFailure = false
+    job.autoRetried = false
     this.emit()
     this.pump()
   }
@@ -125,6 +156,7 @@ class PublishOutbox {
     const job = this.jobs[index]
     if (job.state === 'uploading' || job.state === 'publishing') return ''
     this.jobs.splice(index, 1)
+    notifyDraftLockChanged()
     if (removeSavedDraft) {
       try { removeDraft(job.owner, job.draftSlot) } catch {}
     }
@@ -140,11 +172,16 @@ class PublishOutbox {
       this.jobs = []
     }
     if (!this.jobs.length) this.endTransientDelay()
+    notifyDraftLockChanged()
     this.emit()
   }
 
+  ownsSlot(owner: string, slot: string): boolean {
+    return this.jobs.some((job: OutboxJob) => job.owner === owner && job.draftSlot === slot)
+  }
+
   hasSlot(slot: string): boolean {
-    return this.jobs.some((job: OutboxJob) => job.owner === api.userId && job.draftSlot === slot)
+    return this.ownsSlot(api.userId, slot)
   }
 
   private async pump(): Promise<void> {
@@ -168,8 +205,8 @@ class PublishOutbox {
 
   private async runJob(job: OutboxJob): Promise<void> {
     job.state = 'uploading'
-    job.percent = 0
     job.error = ''
+    job.networkFailure = false
     this.emit()
     try {
       const payload: Payload = {}
@@ -189,7 +226,13 @@ class PublishOutbox {
               this.emit()
             }
           },
-          3
+          3,
+          job.uploadedMedia,
+          (uri: string, mediaId: string) => {
+            if (api.epoch === job.epoch && api.userId === job.owner) {
+              job.uploadedMedia[uri] = mediaId
+            }
+          }
         )
       }
       if (job.poster && api.epoch === job.epoch && api.userId === job.owner) {
@@ -210,20 +253,29 @@ class PublishOutbox {
       try {
         await api.post<Original>('/api/chains/' + job.chainId + '/moments', payload)
       } catch (e) {
-        job.posterCache.rejected(e instanceof RequestError ? e.status : 0, (e as Error).message)
+        const status = e instanceof RequestError ? e.status : 0
+        const code = (e as Error).message
+        job.posterCache.rejected(status, code)
+        // If server rejected media IDs or result is ambiguous, do not reuse stale mediaIds.
+        if (status < 400 || status >= 500 || status === 408 || code === 'MEDIA_INVALID') {
+          job.uploadedMedia = {}
+        }
         throw e as Error
       }
       if (api.epoch !== job.epoch || api.userId !== job.owner) return
       const idx = this.jobs.indexOf(job)
       if (idx >= 0) this.jobs.splice(idx, 1)
+      notifyDraftLockChanged()
       try { removeDraft(job.owner, job.draftSlot) } catch {}
       this.emit()
       Nav.changed()
       toast('已发布')
     } catch (e) {
       if (api.epoch !== job.epoch || api.userId !== job.owner) return
+      const err = e as Error
       job.state = 'failed'
-      job.error = errorText(e as Error)
+      job.networkFailure = err.message === 'NETWORK_ERROR'
+      job.error = errorText(err)
       this.emit()
       toast('发布失败：' + job.error)
     }

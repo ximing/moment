@@ -7,6 +7,46 @@ export interface PartRequest { partNumbers: number[] }
 type SignBatch = (request: PartRequest) => Promise<PartBatch>
 type SendChunk = (url: string, start: number, length: number) => Promise<string>
 
+// Bounded concurrency limiter shared across nested file + multipart transfers so
+// concurrent large videos never multiply in-flight chunk buffers beyond limit.
+export class AsyncSemaphore {
+  private readonly max: number
+  private active: number = 0
+  private waiters: Array<() => void> = []
+
+  constructor(limit: number) {
+    this.max = Math.max(1, Math.floor(limit) || 1)
+  }
+
+  async acquire(): Promise<void> {
+    if (this.active < this.max) {
+      this.active++
+      return
+    }
+    await new Promise<void>((resolve) => {
+      this.waiters.push(resolve)
+    })
+  }
+
+  release(): void {
+    const next = this.waiters.shift()
+    if (next) {
+      next()
+    } else {
+      this.active = Math.max(0, this.active - 1)
+    }
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    await this.acquire()
+    try {
+      return await work()
+    } finally {
+      this.release()
+    }
+  }
+}
+
 async function runPool(total: number, limit: number, work: (index: number) => Promise<void>): Promise<void> {
   if (total <= 0) return
   const workers = Math.max(1, Math.min(Math.floor(limit) || 1, total))
@@ -72,16 +112,30 @@ type Transfer<T> = (item: T, order: number, progress: (bytes: number) => void) =
 // Editing prepends the kept IDs. A failed attempt must not mutate these or
 // reuse an unconfirmed attachment when the user tries again.
 export async function uploadQueue<T extends TransferFile>(items: T[], kept: string[], send: Transfer<T>,
-  update: (slots: Slots, percent: number) => void, concurrency: number = 1): Promise<string[]> {
+  update: (slots: Slots, percent: number) => void, concurrency: number = 1,
+  existingIds?: Record<string, string>, onUploaded?: (uri: string, mediaId: string) => void): Promise<string[]> {
   if (!items.length) return kept.slice()
   const total = items.reduce((sum: number, item: T) => sum + item.size, 0)
   const uploaded: string[] = new Array<string>(items.length)
   const loadedBytes: number[] = new Array<number>(items.length).fill(0)
   let slots: Slots = {}
-  for (const item of items) slots[item.uri] = 0
-  update(slots, 0)
+  let initialLoaded = 0
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    const reused = existingIds ? existingIds[item.uri] : undefined
+    if (reused) {
+      uploaded[i] = reused
+      loadedBytes[i] = item.size
+      initialLoaded += item.size
+      slots[item.uri] = 100
+    } else {
+      slots[item.uri] = 0
+    }
+  }
+  update(slots, uploadPercent(initialLoaded, total))
   await runPool(items.length, concurrency, async (index: number): Promise<void> => {
     const item = items[index]
+    if (uploaded[index]) return
     const progress = (loaded: number): void => {
       const bytes = Math.min(item.size, Math.max(0, loaded))
       loadedBytes[index] = bytes
@@ -95,7 +149,9 @@ export async function uploadQueue<T extends TransferFile>(items: T[], kept: stri
       for (const part of loadedBytes) sum += part
       update(next, uploadPercent(sum, total))
     }
-    uploaded[index] = await send(item, kept.length + index, progress)
+    const id = await send(item, kept.length + index, progress)
+    uploaded[index] = id
+    onUploaded?.(item.uri, id)
     progress(item.size)
   })
   return kept.concat(uploaded)

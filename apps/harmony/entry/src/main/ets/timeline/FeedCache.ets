@@ -68,8 +68,27 @@ function enqueueWrite(owner: string, name: string, payload: string): void {
   }).catch(() => {})
 }
 
+async function readJsonAsync<T>(owner: string, name: string): Promise<T | undefined> {
+  if (!VALID_ID.test(owner) || api.userId !== owner || !safeKey(name)) return undefined
+  try {
+    const path = cacheDir(owner) + '/' + name + '.json'
+    if (!await fileIo.access(path)) return undefined
+    const raw = await fileIo.readText(path)
+    if (api.userId !== owner) return undefined
+    return JSON.parse(raw) as T
+  } catch {
+    return undefined
+  }
+}
+
 export function readCachedMoments(owner: string, scopeKey: string): Moment[] {
   const data = readJson<MomentCacheFile>(owner, scopeKey)
+  if (!data || data.version !== 1 || data.owner !== owner || !Array.isArray(data.items)) return []
+  return data.items
+}
+
+export async function readCachedMomentsAsync(owner: string, scopeKey: string): Promise<Moment[]> {
+  const data = await readJsonAsync<MomentCacheFile>(owner, scopeKey)
   if (!data || data.version !== 1 || data.owner !== owner || !Array.isArray(data.items)) return []
   return data.items
 }
@@ -86,6 +105,12 @@ export function writeCachedMoments(owner: string, scopeKey: string, items: Momen
 
 export function readCachedChains(owner: string): Chain[] {
   const data = readJson<ChainCacheFile>(owner, 'chains')
+  if (!data || data.version !== 1 || data.owner !== owner || !Array.isArray(data.items)) return []
+  return data.items
+}
+
+export async function readCachedChainsAsync(owner: string): Promise<Chain[]> {
+  const data = await readJsonAsync<ChainCacheFile>(owner, 'chains')
   if (!data || data.version !== 1 || data.owner !== owner || !Array.isArray(data.items)) return []
   return data.items
 }

@@ -2,7 +2,7 @@ import { api, C, Nav, Header, confirmAction, toast, errorText } from '../core/Co
 import { RequestError, transientFailure } from '../core/Session'
 import { relativeTime } from '../core/Time'
 import { iconLabel } from '../core/Icons'
-import { Avatar, Feedback, MomentBody, removeMoment, resolveCards, TimelineIcon } from './Cards'
+import { Avatar, Feedback, MomentBody, refreshMediaUrl, removeMoment, resolveCards, TimelineIcon } from './Cards'
 import { Movie, Gallery } from './Playback'
 import {
   Moment, MediaItem, CommentRow, commentRows, Comments, EMOJIS, gallery, canEditMoment, photoRatio, reactionLabel, reactionTotal, filterParam, retainContent
@@ -15,18 +15,30 @@ interface ReactionInput { emoji: string }
 struct DetailPhoto {
   @Prop item: MediaItem
   @State ratio: number = 1
+  @State freshUrl: string = ''
+  private refreshed: boolean = false
   open: () => void = () => {}
 
   aboutToAppear(): void {
     this.ratio = photoRatio(this.item)
   }
 
+  private handleError(): void {
+    if (this.refreshed) return
+    this.refreshed = true
+    const id = this.item.id
+    refreshMediaUrl(this.item, true).then((url: string) => {
+      if (url && this.item.id === id) this.freshUrl = url
+    }).catch(() => {})
+  }
+
   build() {
-    Image(this.item.url).objectFit(ImageFit.Contain).width('100%').aspectRatio(this.ratio)
+    Image(this.freshUrl || this.item.url).objectFit(ImageFit.Contain).width('100%').aspectRatio(this.ratio)
       .borderRadius(14).backgroundColor(C.fieldBg).accessibilityText('查看大图')
       .onComplete((event) => {
         if (event) this.ratio = photoRatio(this.item, event.width, event.height)
       })
+      .onError(() => { this.handleError() })
       .onClick(this.open)
   }
 }
@@ -276,8 +288,7 @@ export struct MomentPage {
           Text(item.content).fontSize(16).fontColor(C.ink).lineHeight(25).copyOption(CopyOptions.LocalDevice)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.width('100%').alignItems(VerticalAlign.Top)
-    }, (item: CommentRow, i: number) => i + ':' + item.id + item.author.nickname +
-      (item.author.avatarUrl ?? '') + relativeTime(item.createdAt))
+    }, (item: CommentRow) => item.id + ':' + item.author.nickname + ':' + (item.author.avatarUrl ?? ''))
     if (this.fetching) {
       LoadingProgress().width(28).height(28).color(C.action)
     } else if (this.commentError) {

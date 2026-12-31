@@ -47,6 +47,25 @@ function cacheFile(ext: string): string {
   return baseContext().cacheDir + '/moment-' + util.generateRandomUUID() + ext
 }
 
+// Sweep orphaned temporary capture/share files older than maxAgeMs from cacheDir.
+export async function sweepStaleCache(maxAgeMs: number = 60 * 60 * 1000): Promise<void> {
+  try {
+    const dir = baseContext().cacheDir
+    const files = await fileIo.listFile(dir)
+    const now = Date.now()
+    for (const name of files) {
+      if (!/^(?:moment-|Moment-)/.test(name)) continue
+      const full = dir + '/' + name
+      try {
+        const stat = await fileIo.stat(full)
+        if (!stat.isDirectory() && stat.mtime > 0 && now - stat.mtime * 1000 >= maxAgeMs) {
+          await fileIo.unlink(full).catch(() => {})
+        }
+      } catch {}
+    }
+  } catch {}
+}
+
 // Attempt to extract the short video stream of a picker-selected Moving Photo
 // when the user kept the moving-photo badge enabled. Falls back cleanly to the
 // static JPEG image if unavailable on the current OS/permission level.
@@ -54,6 +73,8 @@ async function extractMovingPhotoVideo(photoUri: string): Promise<string> {
   const ctx = baseContext()
   const helper = photoAccessHelper.getPhotoAccessHelper(ctx)
   let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined = undefined
+  let destPath = ''
+  let keep = false
   try {
     const predicates = new dataSharePredicates.DataSharePredicates()
     predicates.equalTo(photoAccessHelper.PhotoKeys.URI, photoUri)
@@ -81,17 +102,20 @@ async function extractMovingPhotoVideo(photoUri: string): Promise<string> {
       })
     })
     if (!moving) return ''
-    const destPath = cacheFile('.mp4')
+    destPath = cacheFile('.mp4')
     const placeholder = await fileIo.open(destPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY)
     await fileIo.close(placeholder).catch(() => {})
     const destUri = fileUri.getUriFromPath(destPath)
     await moving.requestContent(photoAccessHelper.ResourceType.VIDEO_RESOURCE, destUri)
-    if (fileIo.accessSync(destPath) && fileIo.statSync(destPath).size > 0) return destPath
-    try { fileIo.unlinkSync(destPath) } catch {}
+    if (fileIo.accessSync(destPath) && fileIo.statSync(destPath).size > 0) {
+      keep = true
+      return destPath
+    }
     return ''
   } catch {
     return ''
   } finally {
+    if (destPath && !keep) await fileIo.unlink(destPath).catch(() => {})
     try { fetchResult?.close() } catch {}
     await helper.release().catch(() => {})
   }
@@ -196,15 +220,28 @@ export async function photo(uri: string, readExif: boolean, info: ExifInfo = {})
     if (readExif) await metadata(src, info)
     const size = (await src.getImageInfo()).size
     const ratio = Math.min(1, 2048 / Math.max(size.width, size.height))
-    pixels = await src.createPixelMap({ editable: true, desiredSize: {
-      width: Math.max(1, Math.round(size.width * ratio)), height: Math.max(1, Math.round(size.height * ratio))
-    } })
     const orientation = await property(src, image.PropertyKey.ORIENTATION)
-    if (['6', '5', '7', 'Right-top', 'Left-top', 'Right-bottom'].includes(orientation)) await pixels.rotate(90)
-    if (['3', 'Bottom-right'].includes(orientation)) await pixels.rotate(180)
-    if (['8', 'Left-bottom'].includes(orientation)) await pixels.rotate(270)
-    if (['2', '5', 'Top-right', 'Left-top'].includes(orientation)) await pixels.flip(true, false)
-    if (['4', '7', 'Bottom-left', 'Right-bottom'].includes(orientation)) await pixels.flip(false, true)
+    const flipH = ['2', '5', 'Top-right', 'Left-top'].includes(orientation)
+    const flipV = ['4', '7', 'Bottom-left', 'Right-bottom'].includes(orientation)
+    const rotateDeg = ['6', '5', '7', 'Right-top', 'Left-top', 'Right-bottom'].includes(orientation) ? 90
+      : ['3', 'Bottom-right'].includes(orientation) ? 180
+      : ['8', 'Left-bottom'].includes(orientation) ? 270 : 0
+    // Per Image Kit DecodingOptions docs, editable=false improves decode/pack
+    // performance when no post-decode flip is required; apply rotation during decode.
+    const needsFlip = flipH || flipV
+    pixels = await src.createPixelMap({
+      editable: needsFlip,
+      rotate: needsFlip ? 0 : rotateDeg,
+      desiredSize: {
+        width: Math.max(1, Math.round(size.width * ratio)),
+        height: Math.max(1, Math.round(size.height * ratio))
+      }
+    })
+    if (needsFlip) {
+      if (rotateDeg) await pixels.rotate(rotateDeg)
+      if (flipH) await pixels.flip(true, false)
+      if (flipV) await pixels.flip(false, true)
+    }
     const asset = await jpeg(pixels)
     asset.wall = info.wall
     asset.coords = info.coords

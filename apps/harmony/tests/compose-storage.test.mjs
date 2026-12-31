@@ -288,3 +288,50 @@ test('aborting a partial gallery import releases staged files and preserves the 
   assert.ok(!fs.existsSync(item.path))
   assert.equal(local.readDraft('alice').content, snapshot('alice').content)
 })
+
+test('sync writeDraft and removeDraft supersede in-flight writeDraftAsync, and locked outbox slots are hidden', async t => {
+  const { local, bridge, Nav, notifications, fileIo } = harness(t)
+  const slot = local.createDraftSlot()
+  const slowSnap = snapshot('alice')
+  slowSnap.content = '旧异步草稿'
+  const syncSnap = snapshot('alice')
+  syncSnap.content = '新同步草稿'
+
+  // Delay async fsync to simulate typing save still in flight when user taps publish/back.
+  const origFsync = fileIo.fsync
+  let releaseAsync
+  fileIo.fsync = () => new Promise(resolve => { releaseAsync = resolve })
+  const inflight = local.writeDraftAsync(slowSnap, false, slot)
+  await new Promise(r => setImmediate(r))
+  local.writeDraft(syncSnap, true, slot)
+  releaseAsync()
+  await inflight
+  fileIo.fsync = origFsync
+  assert.equal(local.readDraft('alice', slot).content, '新同步草稿')
+
+  // Locked outbox slots are excluded from draftCount/listDrafts/hasDraft and blocked in openDraft,
+  // while includeLocked=true still sees them for logout warnings and slot allocation.
+  const locked = new Set([slot])
+  local.setLockedSlotCheck((owner, s) => owner === 'alice' && locked.has(s))
+  assert.equal(local.draftCount('alice'), 0)
+  assert.equal(local.draftCount('alice', true), 1)
+  assert.equal(local.listDrafts('alice').length, 0)
+  assert.equal(local.hasDraft(slot), false)
+  assert.equal(local.hasDraft(slot, true), true)
+  bridge.openDraft(slot)
+  assert.equal(Nav.stack.length, 0)
+  assert.match(notifications.at(-1), /后台发布/)
+
+  // Unlocking makes the draft visible again; removeDraft supersedes any pending async write.
+  locked.delete(slot)
+  local.notifyDraftLockChanged()
+  assert.equal(local.draftCount('alice'), 1)
+  fileIo.fsync = () => new Promise(resolve => { releaseAsync = resolve })
+  const doomed = local.writeDraftAsync(slowSnap, false, slot)
+  await new Promise(r => setImmediate(r))
+  local.removeDraft('alice', slot)
+  releaseAsync()
+  await doomed
+  fileIo.fsync = origFsync
+  assert.equal(local.hasDraft(slot, true), false)
+})

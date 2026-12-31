@@ -15,6 +15,50 @@ export interface DraftSummary {
   updatedAt: number
 }
 
+// Track draft count in memory per owner so frequent draftRevision bumps
+// (e.g. interactive typing) never force Index/Side/Account to rescan disk synchronously.
+const countCache = new Map<string, number>()
+let lockedSlotCheck: ((owner: string, slot: string) => boolean) | undefined = undefined
+
+// Sequence tickets guarantee sync writeDraft / removeDraft always supersede
+// any in-flight writeDraftAsync for the same slot or owner.
+let asyncChain: Promise<void> = Promise.resolve()
+const slotSeq = new Map<string, number>()
+const ownerEpoch = new Map<string, number>()
+
+function bumpSlot(owner: string, slot: string): number {
+  const key = owner + ':' + slot
+  const next = (slotSeq.get(key) ?? 0) + 1
+  slotSeq.set(key, next)
+  return next
+}
+
+function currentOwnerEpoch(owner: string): number {
+  return ownerEpoch.get(owner) ?? 0
+}
+
+function bumpOwnerEpoch(owner: string): void {
+  ownerEpoch.set(owner, currentOwnerEpoch(owner) + 1)
+}
+
+export function setLockedSlotCheck(fn?: (owner: string, slot: string) => boolean): void {
+  lockedSlotCheck = fn
+  countCache.clear()
+}
+
+export function isDraftSlotLocked(owner: string, slot: string): boolean {
+  return !!lockedSlotCheck && lockedSlotCheck(owner, slot)
+}
+
+export function invalidateDraftCountCache(): void {
+  countCache.clear()
+}
+
+export function notifyDraftLockChanged(): void {
+  countCache.clear()
+  changed()
+}
+
 // Files live under the account's private ability sandbox. The index contains
 // basenames only. Picker grants and signed network URLs never go into it.
 function root(owner: string): string {
@@ -89,16 +133,19 @@ function readSlotSummary(owner: string, slot: string): DraftSummary | undefined 
   }
 }
 
-export function listDrafts(owner: string = api.userId): DraftSummary[] {
+export function listDrafts(owner: string = api.userId, includeLocked: boolean = false): DraftSummary[] {
   if (!owner || api.userId !== owner || !draftId(owner)) return []
   const items: DraftSummary[] = []
   try {
-    const legacy = readSlotSummary(owner, '')
-    if (legacy) items.push(legacy)
+    if (includeLocked || !isDraftSlotLocked(owner, '')) {
+      const legacy = readSlotSummary(owner, '')
+      if (legacy) items.push(legacy)
+    }
     const draftsRoot = root(owner) + '/drafts'
     if (fileIo.accessSync(draftsRoot)) {
       for (const name of fileIo.listFileSync(draftsRoot)) {
         if (!draftId(name)) continue
+        if (!includeLocked && isDraftSlotLocked(owner, name)) continue
         const summary = readSlotSummary(owner, name)
         if (summary) items.push(summary)
       }
@@ -107,26 +154,36 @@ export function listDrafts(owner: string = api.userId): DraftSummary[] {
   return items.sort((a: DraftSummary, b: DraftSummary) => b.updatedAt - a.updatedAt)
 }
 
-export function draftCount(owner: string = api.userId): number {
+export function draftCount(owner: string = api.userId, includeLocked: boolean = false): number {
   if (!owner || api.userId !== owner || !draftId(owner)) return 0
+  if (!includeLocked) {
+    const cached = countCache.get(owner)
+    if (cached !== undefined) return cached
+  }
   let count = 0
   try {
-    if (fileIo.accessSync(root(owner) + '/draft.json')) count++
+    if ((includeLocked || !isDraftSlotLocked(owner, '')) && fileIo.accessSync(root(owner) + '/draft.json')) count++
     const draftsRoot = root(owner) + '/drafts'
     if (fileIo.accessSync(draftsRoot)) {
       for (const name of fileIo.listFileSync(draftsRoot)) {
-        if (draftId(name) && fileIo.accessSync(draftsRoot + '/' + name + '/draft.json')) count++
+        if (!draftId(name)) continue
+        if (!includeLocked && isDraftSlotLocked(owner, name)) continue
+        if (fileIo.accessSync(draftsRoot + '/' + name + '/draft.json')) count++
       }
     }
   } catch {}
+  if (!includeLocked) countCache.set(owner, count)
   return count
 }
 
-export function hasDraft(slot?: string): boolean {
+export function hasDraft(slot?: string, includeLocked: boolean = false): boolean {
   try {
     if (!api.userId) return false
-    if (slot !== undefined) return fileIo.accessSync(slotPath(api.userId, slot) + '/draft.json')
-    return draftCount(api.userId) > 0
+    if (slot !== undefined) {
+      if (!includeLocked && isDraftSlotLocked(api.userId, slot)) return false
+      return fileIo.accessSync(slotPath(api.userId, slot) + '/draft.json')
+    }
+    return draftCount(api.userId, includeLocked) > 0
   } catch {
     return false
   }
@@ -140,7 +197,7 @@ export function readDraft(owner: string, slot?: string): Snapshot | undefined {
       if (!fileIo.accessSync(target)) return undefined
       return decodeDraft(fileIo.readTextSync(target), owner)
     }
-    if (fileIo.accessSync(root(owner) + '/draft.json')) {
+    if (!isDraftSlotLocked(owner, '') && fileIo.accessSync(root(owner) + '/draft.json')) {
       return decodeDraft(fileIo.readTextSync(root(owner) + '/draft.json'), owner)
     }
     const latest = listDrafts(owner)[0]
@@ -154,6 +211,8 @@ export function readDraft(owner: string, slot?: string): Snapshot | undefined {
 export function removeDraft(owner: string, slot?: string): void {
   try {
     if (!draftId(owner)) return
+    if (slot === undefined) bumpOwnerEpoch(owner)
+    else bumpSlot(owner, slot)
     try {
       if (slot === undefined) {
         removeDirRecursive(root(owner))
@@ -164,6 +223,7 @@ export function removeDraft(owner: string, slot?: string): void {
       if (slot === '') {
         remove(dir + '/draft.json')
         remove(dir + '/pending')
+        remove(dir + '/pending.sync')
         for (const name of fileIo.listFileSync(dir)) {
           if (name === 'drafts') continue
           remove(dir + '/' + name)
@@ -175,6 +235,7 @@ export function removeDraft(owner: string, slot?: string): void {
         removeDirRecursive(dir)
       }
     } finally {
+      countCache.delete(owner)
       changed()
     }
   } catch {
@@ -192,19 +253,22 @@ function keepFilesFor(data: Snapshot): string[] {
 }
 
 export function writeDraft(data: Snapshot, prune: boolean, slot: string = ''): void {
+  // Supersede any queued or in-flight writeDraftAsync for this slot before writing.
+  bumpSlot(data.owner, slot)
   try {
     const dir = prepare(data.owner, slot)
     const raw = JSON.stringify(data)
     decodeDraft(raw, data.owner)
     const bytes = new util.TextEncoder().encodeInto(raw)
-    const file = fileIo.openSync(dir + '/pending', fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
+    const tmp = dir + '/pending.sync'
+    const file = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
     try {
       if (fileIo.writeSync(file.fd, bytes.buffer) !== bytes.byteLength) throw new Error('写入草稿失败')
       fileIo.fsyncSync(file.fd)
     } finally {
       fileIo.closeSync(file)
     }
-    fileIo.renameSync(dir + '/pending', dir + '/draft.json')
+    fileIo.renameSync(tmp, dir + '/draft.json')
     if (fileIo.readTextSync(dir + '/draft.json') !== raw) throw new Error('无法核对草稿内容')
     // Prune only after publishing the new index and when no imports are in flight.
     if (prune) {
@@ -213,49 +277,62 @@ export function writeDraft(data: Snapshot, prune: boolean, slot: string = ''): v
         if (!keep.includes(name)) remove(dir + '/' + name)
       }
     }
+    countCache.delete(data.owner)
     changed()
   } catch {
     throw new Error('未能保存草稿，请检查存储空间')
   }
 }
 
-let asyncChain: Promise<void> = Promise.resolve()
-const slotSeq = new Map<string, number>()
-
 // Non-blocking async draft writer used during interactive typing so UI frames
-// never stall on synchronous fsyncSync. Writes are serialized and coalesced per slot.
+// never stall on synchronous fsyncSync. Writes use unique per-ticket temp files
+// and abort cleanly if superseded by a newer async write, sync writeDraft, or delete.
 export function writeDraftAsync(data: Snapshot, prune: boolean, slot: string = ''): Promise<void> {
   const key = data.owner + ':' + slot
-  const ticket = (slotSeq.get(key) ?? 0) + 1
-  slotSeq.set(key, ticket)
+  const ticket = bumpSlot(data.owner, slot)
+  const epochSnap = currentOwnerEpoch(data.owner)
   const raw = JSON.stringify(data)
   decodeDraft(raw, data.owner)
   const run = asyncChain.catch(() => {}).then(async (): Promise<void> => {
-    if (slotSeq.get(key) !== ticket || api.userId !== data.owner) return
+    const stillCurrent = (): boolean =>
+      slotSeq.get(key) === ticket && currentOwnerEpoch(data.owner) === epochSnap && api.userId === data.owner
+    if (!stillCurrent()) return
     let file: fileIo.File | undefined = undefined
+    let tmp = ''
+    let renamed = false
     try {
       const dir = prepare(data.owner, slot)
+      const target = dir + '/draft.json'
+      const existedBefore = fileIo.accessSync(target)
+      tmp = dir + '/pending.async.' + ticket
       const bytes = new util.TextEncoder().encodeInto(raw)
-      file = await fileIo.open(dir + '/pending', fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
+      file = await fileIo.open(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
       const written = await fileIo.write(file.fd, bytes.buffer)
       if (written !== bytes.byteLength) throw new Error('写入草稿失败')
       await fileIo.fsync(file.fd)
       await fileIo.close(file)
       file = undefined
-      if (slotSeq.get(key) !== ticket || api.userId !== data.owner) return
-      await fileIo.rename(dir + '/pending', dir + '/draft.json')
-      if (prune) {
+      if (!stillCurrent()) return
+      await fileIo.rename(tmp, target)
+      renamed = true
+      if (prune && stillCurrent()) {
         const keep = keepFilesFor(data)
         const files = await fileIo.listFile(dir)
         for (const name of files) {
-          if (!keep.includes(name)) await fileIo.unlink(dir + '/' + name).catch(() => {})
+          if (!keep.includes(name) && !name.startsWith('pending.')) {
+            await fileIo.unlink(dir + '/' + name).catch(() => {})
+          }
         }
       }
-      changed()
+      if (!existedBefore) {
+        countCache.delete(data.owner)
+        changed()
+      }
     } catch {
       throw new Error('未能保存草稿，请检查存储空间')
     } finally {
       if (file) await fileIo.close(file).catch(() => {})
+      if (tmp && !renamed) await fileIo.unlink(tmp).catch(() => {})
     }
   })
   asyncChain = run.catch(() => {})

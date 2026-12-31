@@ -1,4 +1,5 @@
 import { C, api, mount, Nav, errorText } from '../core/Core'
+import { network } from '../core/Network'
 import { Page, Layout, deepLink, tabs, Crease } from '../core/Model'
 import { Account, Login, theme, checkUpdate, market } from './Account'
 import { Inbox, inbox } from './Inbox'
@@ -6,16 +7,18 @@ import { Side } from './Side'
 import { FeedPage, SearchPage, ChainPage, MomentPage, MemoriesPage, RecapPage } from '../timeline/Timeline'
 import { ChainsPage, NewChainPage, InvitePage, SettingsPage } from '../chains/Chains'
 import { ComposePage } from '../compose/Compose'
+import { sweepStaleCache } from '../compose/Capture'
 import { DraftsPage } from '../compose/Drafts'
 import { DROP_TYPES, extractDropItems } from '../compose/Drop'
 import { outbox, OutboxBanner } from '../compose/Outbox'
+import { resetUploadSession } from '../compose/Upload'
 import { clearFeedCache } from '../timeline/FeedCache'
 import { Assistant } from './Assistant'
 import { push } from '../push/Push'
 import { cards } from '../widget/Widget'
 import { Chain } from '../chains/ChainModel'
-import { deliverCompose, dismissCompose, draftCount, endEditing, hasDraft, isDirectSharePending, openComposeMode,
-  openDraft, receiveDroppedItems } from '../compose/Bridge'
+import { deliverCompose, dismissCompose, draftCount, endEditing, invalidateDraftCountCache, isDirectSharePending,
+  openComposeMode, openDraft, receiveDroppedItems } from '../compose/Bridge'
 
 const labels: string[] = ['时刻流','我的链','通知','我']
 const icons: Resource[] = [
@@ -29,7 +32,8 @@ const activeIcons: Resource[] = [
 @Component
 struct Index {
   @StorageProp('loggedIn') @Watch('authChanged') loggedIn: boolean = false
-  @StorageProp('foreground') @Watch('poll') foreground: boolean = true
+  @StorageProp('foreground') @Watch('onForegroundChanged') foreground: boolean = true
+  @StorageProp('online') @Watch('onNetworkChanged') online: boolean = true
   @StorageProp('incoming') @Watch('receive') incoming: string = ''
   @StorageProp('keyboard') @Watch('resize') keyboard: boolean = false
   @StorageProp('crease') @Watch('resize') crease: Crease = new Crease()
@@ -62,6 +66,7 @@ struct Index {
   private heightVp: number = 0
   private timer: number = -1
   private shareTimer: number = -1
+  private sweepTimer: number = -1
 
   aboutToAppear(): void {
     mount(this.getUIContext())
@@ -93,6 +98,7 @@ struct Index {
         if (explicit) {
           outbox.clear(owner)
           clearFeedCache(owner)
+          resetUploadSession()
         }
       }
       if (!api.userId) api.restore()
@@ -102,6 +108,8 @@ struct Index {
       this.receiveCompose()
       this.poll()
       this.receive()
+      clearTimeout(this.sweepTimer)
+      this.sweepTimer = setTimeout(() => { sweepStaleCache().catch(() => {}) }, 3000)
     } catch (e) { this.failure = errorText(e as Error) }
   }
 
@@ -109,6 +117,7 @@ struct Index {
     clearInterval(this.timer)
     clearTimeout(this.cardTimer)
     clearTimeout(this.shareTimer)
+    clearTimeout(this.sweepTimer)
     Nav.render = () => {}
     Nav.assistant = () => {}
     Nav.closeAssistant = () => false
@@ -185,20 +194,44 @@ struct Index {
     this.receive()
   }
 
+  private onForegroundChanged(): void {
+    if (this.foreground) {
+      // Refresh draft count from disk on foreground return so drafts written by
+      // sibling extension processes (e.g. QuickShareAbility) appear immediately.
+      invalidateDraftCountCache()
+      this.checkDraft()
+    }
+    this.poll()
+  }
+
+  private onNetworkChanged(): void {
+    if (this.online && this.foreground && this.ready && this.loggedIn) {
+      inbox.fetch('poll').catch(() => {})
+      cards.refresh()
+    }
+  }
+
   private poll(): void {
     clearInterval(this.timer)
     if (!this.foreground) return
     if (!this.ready) return
-    checkUpdate(false)
-    push.sync()
+    if (network.isOnline()) {
+      checkUpdate(false)
+      push.sync()
+    }
     if (!this.loggedIn) return
     if (this.pendingCompose && isDirectSharePending()) this.receiveCompose()
-    cards.refresh(true)
-    inbox.fetch('poll').catch(() => {})
+    if (network.isOnline()) {
+      cards.refresh(true)
+      inbox.fetch('poll').catch(() => {})
+    }
+    const pushOn = AppStorage.get<boolean>('pushEnabled') === true
+    const intervalMs = pushOn && this.stack[0].page !== 'notifications' ? 60000 : 30000
     this.timer = setInterval(() => {
+      if (!network.isOnline()) return
       inbox.fetch('poll').catch(() => {})
       cards.refresh()
-    },30000)
+    }, intervalMs)
   }
 
   private receive(): void {

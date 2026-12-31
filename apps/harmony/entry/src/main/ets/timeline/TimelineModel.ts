@@ -507,6 +507,54 @@ export function groupMediaWall(moments: Moment[]): MediaWallMonth[] {
   return Array.from(byMonth.values()).sort((a: MediaWallMonth, b: MediaWallMonth) => b.key.localeCompare(a.key))
 }
 
+export interface MediaWallRow {
+  key: string
+  kind: 'header' | 'row'
+  label: string
+  count: number
+  items: MediaWallItem[]
+}
+
+export function buildMediaWallRows(moments: Moment[], columns: number): MediaWallRow[] {
+  const cols = Math.max(1, Math.floor(columns) || 3)
+  const months = groupMediaWall(moments)
+  const rows: MediaWallRow[] = []
+  for (const month of months) {
+    rows.push({
+      key: 'h:' + month.key + ':' + month.items.length,
+      kind: 'header',
+      label: month.label,
+      count: month.items.length,
+      items: []
+    })
+    for (let i = 0; i < month.items.length; i += cols) {
+      const slice = month.items.slice(i, i + cols)
+      const ids = slice.map((entry: MediaWallItem) => entry.media.id).join(',')
+      rows.push({
+        key: 'r:' + month.key + ':' + cols + ':' + ids,
+        kind: 'row',
+        label: '',
+        count: cols,
+        items: slice
+      })
+    }
+  }
+  return rows
+}
+
+export function momentReuseId(post: Moment, userId: string): string {
+  const editable = canEditMoment(post, userId) ? 'e' : 'r'
+  let audio = 0
+  let visual = 0
+  for (const item of post.media) {
+    if (item.mime.startsWith('audio/')) audio++
+    else visual++
+  }
+  const mediaShape = visual === 0 ? '0' : visual === 1 ? '1' : 'n'
+  const audioShape = audio > 0 ? 'a' : 'n'
+  return editable + '-' + mediaShape + '-' + audioShape
+}
+
 export interface GeoBounds {
   swLat: number
   swLng: number

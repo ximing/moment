@@ -66,6 +66,16 @@ export struct Recording {
     if (file) await fileIo.close(file).catch(() => {})
   }
 
+  aboutToRecycle(): void {
+    this.stop()
+    this.total = 0
+  }
+
+  aboutToReuse(): void {
+    this.stop()
+    this.total = 0
+  }
+
   aboutToDisappear(): void {
     this.stop()
   }

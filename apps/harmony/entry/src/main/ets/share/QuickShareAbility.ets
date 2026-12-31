@@ -4,21 +4,9 @@ import { systemShare } from '@kit.ShareKit'
 import { bindContext } from '../core/Core'
 import { ImportItem, importSelection, ImportSelection, shareKindFromPath } from '../compose/Draft'
 
-export interface QuickShareContext {
-  session: UIExtensionContentSession
-  selection?: ImportSelection
-  error?: string
-}
-
-let activeShare: QuickShareContext | undefined = undefined
-
-export function takeQuickShare(): QuickShareContext | undefined {
-  return activeShare
-}
-
-export function clearQuickShare(): void {
-  activeShare = undefined
-}
+export const QUICK_SHARE_SESSION_KEY = 'quickShare.session'
+export const QUICK_SHARE_SELECTION_KEY = 'quickShare.selection'
+export const QUICK_SHARE_ERROR_KEY = 'quickShare.error'
 
 function classify(record: systemShare.SharedRecord): ImportItem | undefined {
   const utdId = (record.utd || '').trim()
@@ -59,7 +47,19 @@ function classify(record: systemShare.SharedRecord): ImportItem | undefined {
 export default class QuickShareAbility extends ShareExtensionAbility {
   onSessionCreate(want: Want, session: UIExtensionContentSession): void {
     bindContext(this.context)
-    activeShare = { session: session }
+    // Pass per-session data via LocalStorage per UIExtensionContentSession.loadContent docs
+    // so concurrent or repeated sessions never overwrite module-level state.
+    const loadWith = (selection?: ImportSelection, error?: string): void => {
+      const storage = new LocalStorage()
+      storage.setOrCreate(QUICK_SHARE_SESSION_KEY, session)
+      if (selection) storage.setOrCreate(QUICK_SHARE_SELECTION_KEY, selection)
+      if (error) storage.setOrCreate(QUICK_SHARE_ERROR_KEY, error)
+      try {
+        session.loadContent('pages/QuickShare', storage)
+      } catch {
+        try { session.terminateSelf() } catch {}
+      }
+    }
     systemShare.getSharedData(want)
       .then((data: systemShare.SharedData) => {
         const items: ImportItem[] = []
@@ -68,19 +68,13 @@ export default class QuickShareAbility extends ShareExtensionAbility {
           if (parsed) items.push(parsed)
         }
         try {
-          activeShare = { session: session, selection: importSelection(items) }
+          loadWith(importSelection(items))
         } catch (e) {
-          activeShare = { session: session, error: e instanceof Error ? e.message : '无法读取分享内容' }
+          loadWith(undefined, e instanceof Error ? e.message : '无法读取分享内容')
         }
-        session.loadContent('pages/QuickShare')
       })
       .catch(() => {
-        activeShare = { session: session, error: '无法读取分享内容，请重新分享' }
-        session.loadContent('pages/QuickShare')
+        loadWith(undefined, '无法读取分享内容，请重新分享')
       })
-  }
-
-  onSessionDestroy(_session: UIExtensionContentSession): void {
-    clearQuickShare()
   }
 }

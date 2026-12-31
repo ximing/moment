@@ -1,5 +1,6 @@
 import { callbackPrefix } from '../core/LoginAttempt'
 import { UIAbility, Want, AbilityConstant, wantConstant, Configuration } from '@kit.AbilityKit'
+import { network } from '../core/Network'
 import { push } from '../push/Push'
 import { receiveCompose, exportCompose } from '../compose/Bridge'
 import { widgetLinkFromWant } from '../widget/Today'
@@ -10,11 +11,15 @@ export default class EntryAbility extends UIAbility {
   private main?: window.Window
 
   onCreate(want: Want, launch: AbilityConstant.LaunchParam): void {
+    network.start()
     push.start(this)
     this.receive(want, launch)
   }
   onNewWant(want: Want, launch: AbilityConstant.LaunchParam): void { this.receive(want, launch) }
-  onDestroy(): void { push.stop() }
+  onDestroy(): void {
+    network.stop()
+    push.stop()
+  }
 
   onContinue(params: Record<string,Object>): AbilityConstant.OnContinueResult {
     // Never migrate ArkUI state, local file paths or the login session.

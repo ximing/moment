@@ -7,7 +7,7 @@ import { Chain, chainChoices, describeImport, Draft, ExifInfo, firstExif, Import
 import { createDraftSlot, descriptor, discardStaged, persistAsset, writeDraft } from '../compose/Local'
 import { Slots, uploadQueue } from '../compose/Multipart'
 import { upload } from '../compose/Upload'
-import { clearQuickShare, takeQuickShare } from '../share/QuickShareAbility'
+import { QUICK_SHARE_ERROR_KEY, QUICK_SHARE_SELECTION_KEY, QUICK_SHARE_SESSION_KEY } from '../share/QuickShareAbility'
 
 @Entry
 @Component
@@ -33,7 +33,6 @@ struct QuickShare {
   }
 
   private close(resultCode: number = systemShare.ShareAbilityResultCode.CLOSE): void {
-    clearQuickShare()
     try {
       this.session?.terminateSelfWithResult({ resultCode: resultCode })
     } catch {}
@@ -42,14 +41,15 @@ struct QuickShare {
   private async init(): Promise<void> {
     this.loading = true
     this.error = ''
-    const payload = takeQuickShare()
-    this.session = payload?.session
-    if (payload?.error) {
-      this.error = payload.error
+    const storage = this.getUIContext().getSharedLocalStorage()
+    this.session = storage?.get<UIExtensionContentSession>(QUICK_SHARE_SESSION_KEY)
+    const initialError = storage?.get<string>(QUICK_SHARE_ERROR_KEY)
+    if (initialError) {
+      this.error = initialError
       this.loading = false
       return
     }
-    this.selection = payload?.selection
+    this.selection = storage?.get<ImportSelection>(QUICK_SHARE_SELECTION_KEY)
     if (!this.selection) {
       this.error = '没有可导入的分享内容'
       this.loading = false

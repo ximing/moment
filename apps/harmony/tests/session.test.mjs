@@ -315,3 +315,42 @@ test('a local password is only submitted after explicit confirmation of linking'
   assert.equal(api.userId,'A')
   assert.equal(state.log[1].body.localPassword,'password')
 })
+
+test('cross-process token rotation in AssetStore is adopted without logging out the main process', async () => {
+  // Case 1: Sibling ShareExtensionAbility rotated tokens before main process hit 401.
+  const rotatedByExtension = JSON.stringify({
+    user: { id: 'A', nickname: 'A', email: 'demo@example.com', avatarUrl: null },
+    tokens: { accessToken: 'accessExt1', refreshToken: 'refreshExt1' }
+  })
+  const { api, state, store } = setup(async (_method, path, token) => {
+    if (path === '/api/auth/refresh') throw new Error('should not call refresh when store already rotated')
+    if (token === 'accessA') rejected()
+    if (token === 'accessExt1') return JSON.stringify({ ok: true })
+    rejected()
+  })
+  await api.login('a', 'p')
+  store.write(rotatedByExtension)
+  assert.deepEqual(await api.get('/api/feed'), { ok: true })
+  assert.equal(api.userId, 'A')
+  assert.equal(api.access, 'accessExt1')
+  assert.equal(state.log.filter(row => row.path === '/api/auth/refresh').length, 0)
+
+  // Case 2: Sibling rotated tokens while main process /api/auth/refresh was in flight and got 401.
+  const rotatedDuringRefresh = JSON.stringify({
+    user: { id: 'A', nickname: 'A', email: 'demo@example.com', avatarUrl: null },
+    tokens: { accessToken: 'accessExt2', refreshToken: 'refreshExt2' }
+  })
+  const second = setup(async (_method, path, token) => {
+    if (path === '/api/auth/refresh') {
+      second.store.write(rotatedDuringRefresh)
+      rejected()
+    }
+    if (token === 'accessA') rejected()
+    if (token === 'accessExt2') return JSON.stringify({ recovered: true })
+    rejected()
+  })
+  await second.api.login('a', 'p')
+  assert.deepEqual(await second.api.get('/api/feed'), { recovered: true })
+  assert.equal(second.api.userId, 'A')
+  assert.equal(second.api.access, 'accessExt2')
+})

@@ -6,7 +6,7 @@ import {
   recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime,
   photoRatio, timeLabel, reactionTotal, canEditMoment, commentRows, summaryIcon, memoryDate, matchesRecap,
   retainContent, previousResults, TimelineRows, writableChain, compactPane, mediaColumns, headerCompose, MemoryIndex,
-  groupMediaWall, mapBoundsOf, sanitizeCachedMoments
+  groupMediaWall, buildMediaWallRows, momentReuseId, mapBoundsOf, sanitizeCachedMoments
 } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 
 test('feed and chain URLs use snake_case and encode the location and opaque cursor once', () => {
@@ -380,4 +380,14 @@ test('media wall groups photos and videos by month, excludes audio, and map boun
   ]), { swLat: 31.2, swLng: 116.4, neLat: 39.9, neLng: 139.7 })
 
   assert.equal(sanitizeCachedMoments(Array(50).fill(moments[0])).length, 40)
+
+  const wallRows = buildMediaWallRows(moments, 2)
+  assert.deepEqual(wallRows.map(r => r.kind), ['header', 'row', 'header', 'row'])
+  assert.equal(wallRows[0].label, '2026年12月')
+  assert.equal(wallRows[1].items.length, 2)
+  assert.equal(wallRows[3].items.length, 1)
+
+  assert.equal(momentReuseId({ author: { id: 'u1' }, media: [] }, 'u1'), 'e-0-n')
+  assert.equal(momentReuseId({ author: { id: 'u2' }, media: [{ mime: 'image/jpeg' }] }, 'u1'), 'r-1-n')
+  assert.equal(momentReuseId({ author: { id: 'u1' }, media: [{ mime: 'audio/mp4' }, { mime: 'image/jpeg' }, { mime: 'video/mp4' }] }, 'u1'), 'e-n-a')
 })

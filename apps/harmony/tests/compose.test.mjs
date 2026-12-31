@@ -1,6 +1,6 @@
 import test from 'node:test'
 import { resolveMedia, preview } from '../entry/src/main/ets/timeline/TimelineModel.ts'
-import { uploadParts, uploadQueue, PosterUpload, uploadPercent } from '../entry/src/main/ets/compose/Multipart.ts'
+import { AsyncSemaphore, uploadParts, uploadQueue, PosterUpload, uploadPercent } from '../entry/src/main/ets/compose/Multipart.ts'
 import assert from 'node:assert/strict'
 import { chainChoices, matchesPerson, recordingItem, settleRecording, Draft, asWall, asLocal, coordinate,
   exifWall, setValue, fieldsFor, pickedPlaceName, needsGcj02Inverse, invertCoordinate } from '../entry/src/main/ets/compose/Draft.ts'
@@ -445,4 +445,39 @@ test('concurrent uploadParts and uploadQueue run in parallel while preserving st
   }, () => {}, 3)
   assert.ok(maxActiveFiles >= 2 && maxActiveFiles <= 3)
   assert.deepEqual(ids, ['kept', 'a-1', 'b-2', 'c-3', 'd-4'])
+})
+
+test('AsyncSemaphore bounds nested file+part uploads and uploadQueue resumes from existingIds', async () => {
+  const sem = new AsyncSemaphore(3)
+  let active = 0
+  let peak = 0
+  await Promise.all(Array.from({ length: 9 }, () => sem.run(async () => {
+    active++
+    peak = Math.max(peak, active)
+    await new Promise(r => setTimeout(r, 8))
+    active--
+  })))
+  assert.equal(peak, 3)
+
+  const sent = []
+  const cached = {}
+  const items = [
+    { uri: 'f1', size: 100 },
+    { uri: 'f2', size: 100 },
+    { uri: 'f3', size: 100 }
+  ]
+  await assert.rejects(uploadQueue(items, [], async (item, order) => {
+    sent.push(item.uri)
+    if (item.uri === 'f3') throw new Error('NETWORK_ERROR')
+    return 'id-' + item.uri + '-' + order
+  }, () => {}, 1, cached, (uri, id) => { cached[uri] = id }), /NETWORK_ERROR/)
+  assert.deepEqual(cached, { f1: 'id-f1-0', f2: 'id-f2-1' })
+
+  sent.length = 0
+  const resumed = await uploadQueue(items, [], async (item, order) => {
+    sent.push(item.uri)
+    return 'id-' + item.uri + '-' + order
+  }, () => {}, 3, cached, (uri, id) => { cached[uri] = id })
+  assert.deepEqual(sent, ['f3'])
+  assert.deepEqual(resumed, ['id-f1-0', 'id-f2-1', 'id-f3-2'])
 })

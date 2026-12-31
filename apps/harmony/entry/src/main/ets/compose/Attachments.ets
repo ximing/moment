@@ -6,7 +6,7 @@ import { api, C, errorText, toast } from '../core/Core'
 import { Asset, chooseMedia, photo, PickedMedia, removeAsset, video, VoiceRecorder } from './Capture'
 import { persistAsset } from './Local'
 import { ExifInfo, MediaRow, recordingItem, settleRecording } from './Draft'
-import { Slots } from './Multipart'
+import { AsyncSemaphore, Slots } from './Multipart'
 
 function clock(seconds: number): string {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
@@ -41,6 +41,7 @@ export struct Attachments {
     if (this.foreground && this.topPage === 'compose') return
     if (this.recording) this.stop(!this.recordingOrVideo)
     if (this.type === 'video' && this.recordingOrVideo) this.videoController.pause()
+    if (this.previewOpen) this.previewVideoController.pause()
   }
   private recorder: VoiceRecorder = new VoiceRecorder()
   private timer: number = -1
@@ -83,19 +84,37 @@ export struct Attachments {
         removeAsset(this.recordingOrVideo)
         this.recordingOrVideo = next
       } else {
-        for (let i = 0; i < picked.length && this.active; i++) {
-          const entry = picked[i]
-          this.processing = (entry.isVideo ? '导入视频 ' : '压缩 ') + (i + 1) + '/' + picked.length
+        const results: Array<Asset | undefined> = new Array<Asset | undefined>(picked.length)
+        const exifSlots: Array<ExifInfo | undefined> = new Array<ExifInfo | undefined>(picked.length)
+        const limiter = new AsyncSemaphore(2)
+        let done = 0
+        await Promise.all(picked.map((entry: PickedMedia, i: number) => limiter.run(async (): Promise<void> => {
+          if (!this.active) {
+            if (entry.temporary) fileIo.unlink(entry.uri).catch(() => {})
+            return
+          }
           try {
             const info: ExifInfo = {}
             const source = entry.isVideo ? await video(entry.uri) : await photo(entry.uri, true, info)
             const persisted = await persistAsset(this.owner, this.epoch, source, this.draftSlot)
-            exif.push(info)
-            batch.push(persisted)
+            if (!this.active) {
+              removeAsset(persisted)
+              return
+            }
+            results[i] = persisted
+            exifSlots[i] = info
           } catch {
             // Retain successful selections if one item was corrupt or inaccessible.
           } finally {
             if (entry.temporary) fileIo.unlink(entry.uri).catch(() => {})
+            done++
+            if (this.active) this.processing = '处理 ' + done + '/' + picked.length
+          }
+        })))
+        for (let i = 0; i < picked.length; i++) {
+          if (results[i]) {
+            batch.push(results[i]!)
+            exif.push(exifSlots[i] ?? {})
           }
         }
         if (!this.active) {
@@ -234,25 +253,33 @@ export struct Attachments {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.xmark')).fontSize(20).fontColor([C.ink])
           }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('关闭预览')
-            .onClick(() => { this.previewOpen = false })
+            .onClick(() => {
+              this.previewVideoController.pause()
+              this.previewOpen = false
+            })
         }.width('100%').padding({ left: 16, right: 8, top: 8, bottom: 8 })
         Stack() {
-          if (this.photos[this.previewIndex].kind === 'video') {
-            Video({
-              src: this.photos[this.previewIndex].uri,
-              previewUri: this.photos[this.previewIndex].poster?.uri,
-              controller: this.previewVideoController
-            }).width('100%').height('100%').objectFit(ImageFit.Contain).controls(true)
-          } else {
-            Image(this.photos[this.previewIndex].uri).width('100%').height('100%').objectFit(ImageFit.Contain)
-          }
+          ForEach([this.photos[this.previewIndex]], (current: Asset) => {
+            if (current.kind === 'video') {
+              Video({
+                src: current.uri,
+                previewUri: current.poster?.uri,
+                controller: this.previewVideoController
+              }).width('100%').height('100%').objectFit(ImageFit.Contain).controls(true)
+            } else {
+              Image(current.uri).width('100%').height('100%').objectFit(ImageFit.Contain)
+            }
+          }, (current: Asset) => current.uri)
         }.layoutWeight(1).width('100%').padding({ left: 12, right: 12 })
         if (this.photos.length > 1) {
           Row({ space: 8 }) {
             Button('上一项', { type: ButtonType.Normal }).height(44).layoutWeight(1).borderRadius(12)
               .fontSize(14).fontColor(C.ink).backgroundColor(C.quiet)
               .enabled(this.previewIndex > 0)
-              .onClick(() => { this.previewIndex-- })
+              .onClick(() => {
+                this.previewVideoController.pause()
+                this.previewIndex--
+              })
             Button('前移', { type: ButtonType.Normal }).height(44).layoutWeight(1).borderRadius(12)
               .fontSize(14).fontColor(C.accent).backgroundColor(C.wash)
               .enabled(this.previewIndex > 0)
@@ -264,7 +291,10 @@ export struct Attachments {
             Button('下一项', { type: ButtonType.Normal }).height(44).layoutWeight(1).borderRadius(12)
               .fontSize(14).fontColor(C.ink).backgroundColor(C.quiet)
               .enabled(this.previewIndex < this.photos.length - 1)
-              .onClick(() => { this.previewIndex++ })
+              .onClick(() => {
+                this.previewVideoController.pause()
+                this.previewIndex++
+              })
           }.width('100%').padding(16).constraintSize({ maxWidth: 520 })
         }
       }

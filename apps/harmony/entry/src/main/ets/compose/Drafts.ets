@@ -1,7 +1,7 @@
 import { api, C, confirmAction, Header, Nav, toast } from '../core/Core'
 import { relativeTime } from '../core/Time'
 import { openDraft } from './Bridge'
-import { DraftSummary, listDrafts, removeDraft } from './Local'
+import { DraftSummary, isDraftSlotLocked, listDrafts, removeDraft } from './Local'
 
 function kindLabel(item: DraftSummary): string {
   if (item.editing) return '编辑中'
@@ -31,7 +31,17 @@ export struct DraftsPage {
   }
 
   private async remove(item: DraftSummary): Promise<void> {
+    if (isDraftSlotLocked(api.userId, item.id)) {
+      toast('这条时刻正在后台发布中，暂不可删除')
+      this.reload()
+      return
+    }
     if (!await confirmAction('删除这份草稿？', '未发布的文字和本机附件将一并清除，无法恢复。', '删除')) return
+    if (isDraftSlotLocked(api.userId, item.id)) {
+      toast('这条时刻正在后台发布中，暂不可删除')
+      this.reload()
+      return
+    }
     try {
       removeDraft(api.userId, item.id)
       this.reload()

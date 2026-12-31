@@ -177,20 +177,57 @@ export class Session {
     }
   }
 
+  // Re-read the shared Asset Store to see whether a sibling process
+  // (e.g. ShareExtensionAbility) already rotated the access/refresh tokens.
+  private syncFromStore(expectedUserId: string): Auth | null {
+    try {
+      const raw = this.store.read()
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as Auth
+      if (!parsed?.user?.id || parsed.user.id !== expectedUserId ||
+        !parsed.tokens?.accessToken || !parsed.tokens?.refreshToken) return null
+      const currentAvatar = this.auth?.user.id === expectedUserId ? this.auth.user.avatarUrl : null
+      const merged: Auth = {
+        user: normalizeProfile({
+          id: parsed.user.id,
+          email: parsed.user.email,
+          nickname: parsed.user.nickname,
+          avatarUrl: parsed.user.avatarUrl || currentAvatar
+        }),
+        tokens: {
+          accessToken: parsed.tokens.accessToken,
+          refreshToken: parsed.tokens.refreshToken
+        }
+      }
+      return merged
+    } catch {
+      return null
+    }
+  }
+
   // One refresh for all concurrent JSON and event-stream requests. A late 401
   // from the preceding access token reuses the replacement instead of rotating it again.
   async recover(previous: string, version: number): Promise<string> {
     if (this.generation !== version || !this.auth) throw new Error('UNAUTHORIZED')
     if (this.access !== previous) return this.access
     if (!this.refreshing) {
-      this.refreshing = this.rotate(this.auth.tokens.refreshToken,version).finally(() => {
+      const current = this.auth
+      const stored = this.syncFromStore(current.user.id)
+      if (stored && stored.tokens.accessToken !== previous) {
+        this.auth = stored
+        return this.access
+      }
+      const refreshToken = stored && stored.tokens.refreshToken !== current.tokens.refreshToken
+        ? stored.tokens.refreshToken
+        : current.tokens.refreshToken
+      this.refreshing = this.rotate(refreshToken, version, current.user.id).finally(() => {
         if (this.generation === version) this.refreshing = null
       })
     }
     return this.refreshing
   }
 
-  private async rotate(token: string, version: number): Promise<string> {
+  private async rotate(token: string, version: number, expectedUserId: string): Promise<string> {
     const body: Record<string,string> = { refreshToken: token }
     try {
       const raw = await this.send('POST','/api/auth/refresh','',body)
@@ -198,7 +235,15 @@ export class Session {
       this.save(JSON.parse(raw) as Auth)
       return this.access
     } catch (e) {
-      if (version === this.generation && e instanceof RequestError && e.status === 401) this.clear()
+      if (version === this.generation && e instanceof RequestError && e.status === 401) {
+        // Another process may have rotated the refresh token while our call was in flight.
+        const latest = this.syncFromStore(expectedUserId)
+        if (latest && latest.tokens.refreshToken !== token) {
+          this.auth = latest
+          return this.access
+        }
+        this.clear()
+      }
       throw e
     }
   }

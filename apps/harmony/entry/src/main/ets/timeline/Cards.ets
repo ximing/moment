@@ -49,11 +49,37 @@ export struct TimelineIcon {
   }
 }
 
+// Re-resolve a single media item's signed URL after a load error (e.g. an
+// expired URL restored from SWR cache or left open across signing expiry).
+export async function refreshMediaUrl(item: MediaItem, original: boolean = false): Promise<string> {
+  const epoch = api.epoch
+  if (!api.userId) return ''
+  const isVideo = item.mime.startsWith('video/')
+  const targetId = isVideo ? (item.posterMediaId || '') : item.id
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetId)) return ''
+  const query = original ? '' : '?variant=derived'
+  try {
+    const url = await api.get<string>('/api/media/' + targetId + query)
+    if (api.epoch === epoch && /^https:\/\/[^\s]+$/i.test(url)) return url
+  } catch {}
+  if (!original) {
+    try {
+      const url = await api.get<string>('/api/media/' + targetId)
+      if (api.epoch === epoch && /^https:\/\/[^\s]+$/i.test(url)) return url
+    } catch {}
+  }
+  return ''
+}
+
 @Component
 export struct Avatar {
   @Prop person: Author
   @Prop diameter: number = 36
   @State failedUrl: string = ''
+
+  aboutToReuse(): void {
+    this.failedUrl = ''
+  }
 
   build() {
     Stack() {
@@ -85,16 +111,45 @@ export struct Feedback {
 }
 
 @Component
-struct Thumbnail {
+export struct Thumbnail {
   @Prop item: MediaItem
+  @Prop decodeSize: number = 720
   @State failed: boolean = false
+  @State freshUrl: string = ''
+  private refreshed: boolean = false
+
+  aboutToReuse(): void {
+    this.failed = false
+    this.freshUrl = ''
+    this.refreshed = false
+  }
+
+  private currentSrc(): string {
+    if (this.freshUrl) return this.freshUrl
+    if (this.failed && this.item.mime.startsWith('image/')) return this.item.url
+    return preview(this.item)
+  }
+
+  private handleError(): void {
+    if (!this.failed && this.item.mime.startsWith('image/') && this.item.url && this.item.url !== preview(this.item)) {
+      this.failed = true
+      return
+    }
+    if (this.refreshed) return
+    this.refreshed = true
+    const id = this.item.id
+    refreshMediaUrl(this.item, false).then((url: string) => {
+      if (url && this.item.id === id) this.freshUrl = url
+    }).catch(() => {})
+  }
+
   build() {
     Stack() {
-      if (preview(this.item)) {
-        Image(this.failed && this.item.mime.startsWith('image/') ? this.item.url : preview(this.item))
+      if (this.currentSrc()) {
+        Image(this.currentSrc())
           .width('100%').height('100%').objectFit(ImageFit.Cover)
-          .syncLoad(false).sourceSize({ width: 720, height: 720 })
-          .onError(() => this.failed = true)
+          .syncLoad(false).sourceSize({ width: this.decodeSize, height: this.decodeSize })
+          .onError(() => { this.handleError() })
       }
       if (this.item.mime.startsWith('video/')) {
         Stack() {

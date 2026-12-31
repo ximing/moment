@@ -1,11 +1,10 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api, C, confirmAction, errorText, Header, Nav, toast } from '../core/Core'
 import { Page } from '../core/Model'
-import { PosterUpload, Slots, uploadQueue } from './Multipart'
+import { AsyncSemaphore, PosterUpload, Slots, uploadQueue } from './Multipart'
 import { Attachments } from './Attachments'
 import { Asset, locate, photo, pickMapPlace, supportsMapPicker, video } from './Capture'
-import { ComposeLifecycle, receiveDroppedItems, takeLaunch } from './Bridge'
-import { DROP_TYPES, extractDropItems } from './Drop'
+import { ComposeLifecycle, takeLaunch } from './Bridge'
 import { createDraftSlot, descriptor, discardStaged, hasDraft, listDrafts, persistAsset, readDraft, removeDraft,
   reopen, writeDraft, writeDraftAsync } from './Local'
 import { outbox } from './Outbox'
@@ -224,11 +223,12 @@ export struct ComposePage {
     }
     if (entry?.initialType) {
       this.draft.type = entry.initialType
+      if (!this.draftSlot && hasDraft('', true)) this.draftSlot = createDraftSlot()
       this.load()
       return
     }
     if (this.extra === '__new__') {
-      this.draftSlot = hasDraft() ? createDraftSlot() : ''
+      this.draftSlot = hasDraft(undefined, true) ? createDraftSlot() : ''
       this.load()
       return
     }
@@ -265,7 +265,7 @@ export struct ComposePage {
         if (this.active()) Nav.back()
         return
       }
-    } else if (this.editing && hasDraft()) {
+    } else if (hasDraft(undefined, true)) {
       this.draftSlot = createDraftSlot()
     }
     this.load()
@@ -347,30 +347,37 @@ export struct ComposePage {
       const capacity = append ? Math.max(0, 9 - existingCount) : 9
       const batch = items.slice(0, capacity)
       const extraTrimmed = selection.trimmed + Math.max(0, items.length - batch.length)
-      for (let i = 0; i < batch.length; i++) {
-        if (!this.active()) {
-          staged.forEach((asset: Asset) => discardStaged(this.owner, asset, this.draftSlot))
-          return
-        }
-        const entry = batch[i]
-        this.busy = batch.length > 1
-          ? '导入 ' + (i + 1) + '/' + batch.length
-          : (entry.kind === 'video' ? '正在导入视频…' : '正在导入照片…')
-        this.importHint = this.busy
+      const results: Array<Asset | undefined> = new Array<Asset | undefined>(batch.length)
+      const exifSlots: Array<ExifInfo | undefined> = new Array<ExifInfo | undefined>(batch.length)
+      const limiter = new AsyncSemaphore(2)
+      let completed = 0
+      await Promise.all(batch.map((entry: ImportMedia, i: number) => limiter.run(async (): Promise<void> => {
+        if (!this.active()) return
         try {
           const info: ExifInfo = {}
           const source = entry.kind === 'video' ? await video(entry.uri) : await photo(entry.uri, true, info)
           const persisted = await persistAsset(this.owner, this.session, source, this.draftSlot)
           if (!this.active()) {
             discardStaged(this.owner, persisted, this.draftSlot)
-            staged.forEach((asset: Asset) => discardStaged(this.owner, asset, this.draftSlot))
             return
           }
-          staged.push(persisted)
-          exif.push(info)
+          results[i] = persisted
+          exifSlots[i] = info
         } catch (e) {
           skipped++
           lastError = errorText(e as Error)
+        } finally {
+          completed++
+          if (this.active() && batch.length > 1) {
+            this.busy = '导入 ' + completed + '/' + batch.length
+            this.importHint = this.busy
+          }
+        }
+      })))
+      for (let i = 0; i < batch.length; i++) {
+        if (results[i]) {
+          staged.push(results[i]!)
+          exif.push(exifSlots[i] ?? {})
         }
       }
       if (!this.active()) {
@@ -798,7 +805,6 @@ export struct ComposePage {
       toast('有标签已被删除，请先在标签栏移除')
       return
     }
-    if (this.dirty) this.flush(true)
     if (!this.editing) {
       try {
         this.draft.chain = this.selection
@@ -807,9 +813,9 @@ export struct ComposePage {
         const queue: Asset[] = []
         if (this.recordingOrVideo) queue.push(this.recordingOrVideo)
         queue.push(...this.photos)
-        // Ensure draft exists on disk before handing ownership to background outbox
-        // so failed publishes can be retried or reopened in Compose.
-        if (!this.dirty) this.dirty = true
+        // Flush once before handing ownership to background outbox so failed
+        // publishes can be retried or reopened in Compose.
+        this.dirty = true
         this.flush(true)
         const chainName = this.choices.find((c: Chain) => c.id === this.draft.chainId)?.name || '时光链'
         outbox.enqueue(this.owner, this.session, this.draft.chainId, chainName, body, queue,
@@ -822,6 +828,7 @@ export struct ComposePage {
       }
       return
     }
+    if (this.dirty) this.flush(true)
     this.busy = '准备中…'
     try {
       this.draft.chain = this.selection
@@ -1203,12 +1210,5 @@ export struct ComposePage {
         this.compose()
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
-      .allowDrop(DROP_TYPES)
-      .onDrop((event: DragEvent) => {
-        const dropped = extractDropItems(event)
-        if (!dropped.length) return
-        event.setResult(DragResult.DRAG_SUCCESSFUL)
-        receiveDroppedItems(dropped)
-      })
   }
 }

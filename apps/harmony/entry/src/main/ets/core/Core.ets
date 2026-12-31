@@ -11,7 +11,38 @@ export { C }
 export const WEB = 'https://moment.aimo.plus'
 let ui: UIContext
 let hostContext: common.Context | undefined = undefined
-let sharedSession: rcp.Session | undefined = undefined
+
+class ManagedSession {
+  session: rcp.Session
+  inFlight: number = 0
+  closing: boolean = false
+
+  constructor() {
+    this.session = rcp.createSession({
+      connectionConfiguration: {
+        maxConnectionsPerHost: 6,
+        maxTotalConnections: 24
+      }
+    })
+  }
+
+  release(): void {
+    this.inFlight = Math.max(0, this.inFlight - 1)
+    if (this.closing && this.inFlight === 0) {
+      try { this.session.close() } catch {}
+    }
+  }
+
+  retire(): void {
+    this.closing = true
+    if (this.inFlight === 0) {
+      try { this.session.close() } catch {}
+    }
+  }
+}
+
+let sharedSession: ManagedSession | undefined = undefined
+const inFlightGets: Map<string, Promise<string>> = new Map()
 
 export function mount(value: UIContext): void {
   ui = value
@@ -24,14 +55,13 @@ export function baseContext(): common.Context {
 }
 export function context(): common.UIAbilityContext { return baseContext() as common.UIAbilityContext }
 export function resetHttpSession(): void {
+  inFlightGets.clear()
   const current = sharedSession
   sharedSession = undefined
-  if (current) {
-    try { current.close() } catch {}
-  }
+  if (current) current.retire()
 }
-function httpSession(): rcp.Session {
-  if (!sharedSession) sharedSession = rcp.createSession()
+function httpSession(): ManagedSession {
+  if (!sharedSession) sharedSession = new ManagedSession()
   return sharedSession
 }
 export function toast(message: string): void {
@@ -58,26 +88,47 @@ export function errorText(e: Error): string {
   return '操作未完成，请稍后重试'
 }
 
-async function send(method: string, path: string, token: string, body?: Object): Promise<string> {
+async function executeSend(method: string, path: string, token: string, body?: Object): Promise<string> {
   const headers: rcp.RequestHeaders = { 'accept': 'application/json' }
   if (token) headers.authorization = 'Bearer ' + token
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const session = httpSession()
+  const managed = httpSession()
+  managed.inFlight++
   try {
-    const req = new rcp.Request(WEB + path,method,headers,body === undefined ? undefined : JSON.stringify(body))
+    const req = new rcp.Request(WEB + path, method, headers, body === undefined ? undefined : JSON.stringify(body))
     req.configuration = {
       transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: 90000 } }
     }
-    const res = await session.fetch(req)
+    const res = await managed.session.fetch(req)
     // Resolve legacy relative media without forwarding the API bearer to object storage.
     if (res.statusCode === 302 && method === 'GET' && /^\/api\/media\/[a-zA-Z0-9_-]+(?:\?variant=derived)?$/.test(path)
       && res.headers.location?.startsWith('https://')) return JSON.stringify(res.headers.location)
-    return response(res.statusCode,res.toString() || '')
+    return response(res.statusCode, res.toString() || '')
   } catch (e) {
     if (e instanceof RequestError) throw e
-    if (sharedSession === session) resetHttpSession()
+    // Never close the shared session on a single request error — closing kills
+    // unrelated concurrent requests in flight on the same connection pool.
     throw new Error('NETWORK_ERROR')
+  } finally {
+    managed.release()
   }
+}
+
+async function send(method: string, path: string, token: string, body?: Object): Promise<string> {
+  // Coalesce simultaneous identical GET /api/chains reads triggered across
+  // Timeline, Side, Chains, and Compose on startup or revision bumps.
+  if (method === 'GET' && path === '/api/chains') {
+    const dedupKey = token + '|' + path
+    const existing = inFlightGets.get(dedupKey)
+    if (existing) return existing
+    const pending = executeSend(method, path, token, body).finally(() => {
+      if (inFlightGets.get(dedupKey) === pending) inFlightGets.delete(dedupKey)
+    })
+    inFlightGets.set(dedupKey, pending)
+    return pending
+  }
+  if (method !== 'GET') inFlightGets.clear()
+  return executeSend(method, path, token, body)
 }
 
 export const api: Session = new Session(new SecureStore(),send,(user: Profile | null) => {

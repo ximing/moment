@@ -150,7 +150,7 @@ export struct Inbox {
         List({ space: 12 }) {
           ForEach(this.rows, (n: Notice) => {
             ListItem() { this.message(n) }
-          }, (n: Notice) => [n.id, n.type, n.readAt, noticeTitle(n), n.payload.body, relativeTime(n.createdAt)].join('|'))
+          }, (n: Notice) => [n.id, n.type, n.readAt ?? '', noticeTitle(n), String(n.payload.body ?? '')].join('|'))
           if (this.busy && (this.operation === 'more' || !this.rows.length)) {
             ListItem() {
               Row() {

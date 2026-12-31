@@ -30,6 +30,7 @@ export struct Assistant {
   @State phase: string = ''
   @State streamingId: string = ''
   @State streamingContent: string = ''
+  @State streamingPieces: Piece[] = []
   @State streamingMoments: Reference[] = []
   private scroller: Scroller = new Scroller()
   private turn?: Turn
@@ -39,6 +40,7 @@ export struct Assistant {
   private flushTimer: number = -1
   private bufferedText: string = ''
   private bufferedMoments: Reference[] = []
+  private parsedCache: Map<string, Piece[]> = new Map()
   private autoFollow: boolean = true
 
   aboutToAppear(): void { this.reopen() }
@@ -69,11 +71,23 @@ export struct Assistant {
     }, 30)
   }
 
+  private cachedPieces(content: string): Piece[] {
+    const cached = this.parsedCache.get(content)
+    if (cached) return cached
+    const parsed = pieces(content)
+    if (this.parsedCache.size >= 100) this.parsedCache.clear()
+    this.parsedCache.set(content, parsed)
+    return parsed
+  }
+
   private flushStream(): void {
     clearTimeout(this.flushTimer)
     this.flushTimer = -1
     if (!this.streamingId) return
-    if (this.streamingContent !== this.bufferedText) this.streamingContent = this.bufferedText
+    if (this.streamingContent !== this.bufferedText) {
+      this.streamingContent = this.bufferedText
+      this.streamingPieces = pieces(this.bufferedText)
+    }
     if (this.streamingMoments.length !== this.bufferedMoments.length) {
       this.streamingMoments = this.bufferedMoments.slice()
     }
@@ -82,7 +96,9 @@ export struct Assistant {
 
   private scheduleStreamFlush(): void {
     if (this.flushTimer !== -1) return
-    this.flushTimer = setTimeout(() => { this.flushStream() }, 50)
+    // Slightly widen throttle once a long reply grows large to keep frame times smooth.
+    const delay = this.bufferedText.length > 1200 ? 100 : 50
+    this.flushTimer = setTimeout(() => { this.flushStream() }, delay)
   }
 
   private clearStream(): void {
@@ -90,6 +106,7 @@ export struct Assistant {
     this.flushTimer = -1
     this.streamingId = ''
     this.streamingContent = ''
+    this.streamingPieces = []
     this.streamingMoments = []
     this.bufferedText = ''
     this.bufferedMoments = []
@@ -221,6 +238,7 @@ export struct Assistant {
       this.messages = before.concat(question)
       this.streamingId = 'assistant' + ++this.serial
       this.streamingContent = ''
+      this.streamingPieces = []
       this.streamingMoments = []
       this.bufferedText = ''
       this.bufferedMoments = []
@@ -258,11 +276,11 @@ export struct Assistant {
   }
 
   @Builder
-  bubble(m: Message) {
+  bubble(m: Message, precomputed?: Piece[]) {
     Column({space: 8}) {
       if (m.role === 'assistant') {
         Text() {
-          ForEach(pieces(m.content),(part: Piece) => {
+          ForEach(precomputed ?? this.cachedPieces(m.content),(part: Piece) => {
             Span(part.text).fontColor(part.kind ? C.tag : part.code ? C.focus : C.ink)
               .fontWeight(part.bold ? FontWeight.Bold : FontWeight.Normal)
               .decoration({type: part.kind ? TextDecorationType.Underline : TextDecorationType.None})
@@ -361,7 +379,7 @@ export struct Assistant {
               if (message.content || message.moments.length) { this.bubble(message) }
             },(message: Message) => message.id)
             if (this.streamingId && (this.streamingContent || this.streamingMoments.length)) {
-              this.bubble({ id: this.streamingId, role: 'assistant', content: this.streamingContent, moments: this.streamingMoments })
+              this.bubble({ id: this.streamingId, role: 'assistant', content: this.streamingContent, moments: this.streamingMoments }, this.streamingPieces)
             }
             if (this.phase) { Text(this.phase).fontSize(14).fontColor(C.muted) }
           }.width('100%').constraintSize({maxWidth: 620}).padding(16)

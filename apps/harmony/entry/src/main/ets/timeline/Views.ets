@@ -6,8 +6,8 @@ import { shortTime } from '../core/Time'
 import { Feedback, TimelineIcon } from './Cards'
 import { needsGcj02Inverse } from '../compose/Draft'
 import {
-  Chain, GeoPoint, groupMediaWall, groupTrips, localTime, mapBoundsOf, MediaWallItem, MediaWallMonth,
-  metricTitle, Moment, preview, TripSection, ViewDef, filterParam, wallTime
+  Chain, GeoPoint, groupTrips, localTime, mapBoundsOf,
+  metricTitle, Moment, TripSection, ViewDef, filterParam, wallTime
 } from './TimelineModel'
 
 interface Measurement { value: number; metric: string; unit: string; happenedAt: string }
@@ -74,20 +74,31 @@ function pinText(pin: Pin): string {
 
 @Component
 struct FootprintMap {
-  @Prop points: Pin[]
+  @Prop @Watch('syncMarkers') points: Pin[]
   @State failed: boolean = false
   private controller?: map.MapComponentController
+  private eventManager?: map.MapEventManager
+  private readonly handleMarkerClick = (marker: map.Marker): void => {
+    try {
+      const id = marker.getSnippet()
+      if (id) Nav.open('moment', id)
+    } catch {}
+  }
+
+  aboutToDisappear(): void {
+    try { this.eventManager?.off('markerClick', this.handleMarkerClick) } catch {}
+    this.eventManager = undefined
+    this.controller = undefined
+  }
 
   private initial(): mapCommon.MapOptions {
     return { position: { target: coordinates(this.points[0]), zoom: 10 } }
   }
 
-  private ready: AsyncCallback<map.MapComponentController> = (err, controller) => {
-    if (err || !controller) {
-      this.failed = true
-      return
-    }
-    this.controller = controller
+  private syncMarkers(): void {
+    const controller = this.controller
+    if (!controller || !this.points.length) return
+    try { controller.clear() } catch {}
     const mapped: GeoPoint[] = []
     this.points.forEach((pin: Pin) => {
       const pos = coordinates(pin)
@@ -108,13 +119,26 @@ struct FootprintMap {
         }
         controller.animateCamera(map.newLatLngBounds(region, 80), 300)
       } catch {}
+    } else if (mapped.length === 1) {
+      try {
+        controller.animateCamera(map.newLatLng({ latitude: mapped[0].lat, longitude: mapped[0].lng }, 12), 300)
+      } catch {}
     }
+  }
+
+  private ready: AsyncCallback<map.MapComponentController> = (err, controller) => {
+    if (err || !controller) {
+      this.failed = true
+      return
+    }
+    this.controller = controller
     try {
-      controller.on('markerClick', (marker: map.Marker) => {
-        const id = marker.getSnippet()
-        if (id) Nav.open('moment', id)
-      })
+      // Per Map Kit Event Interaction docs, markerClick is registered on MapEventManager.
+      const events = controller.getEventManager()
+      this.eventManager = events
+      events.on('markerClick', this.handleMarkerClick)
     } catch {}
+    this.syncMarkers()
   }
 
   build() {
@@ -143,24 +167,34 @@ struct FootprintMap {
 export struct AggregatePane {
   @Prop @Watch('reload') chain: Chain
   @Prop @Watch('reload') view: string
-  @Prop posts: Moment[]
+  @Prop @Watch('rebuildTrips') posts: Moment[]
   @Prop hasMore: boolean
   @State axes: AxisItem[] = []
   @State charts: Curve[] = []
   @State pins: Pin[] = []
   @State moods: Mood[] = []
+  @State tripSections: TripSection[] = []
   @State error: string = ''
   @State loading: boolean = false
-  @State wallWidth: number = 360
   private gen: number = 0
 
   aboutToAppear(): void {
+    this.rebuildTrips()
     this.reload()
+  }
+
+  private rebuildTrips(): void {
+    if (this.view !== 'trips') return
+    this.tripSections = groupTrips(this.chain.payload?.trips ?? [], this.posts)
   }
 
   private async reload(): Promise<void> {
     const gen = ++this.gen
-    if (this.view === 'trips' || this.view === 'media-wall') return
+    if (this.view === 'trips') {
+      this.rebuildTrips()
+      return
+    }
+    if (this.view === 'media-wall') return
     const def = this.chain.templateManifest?.views?.find((v: ViewDef) => this.view === v.type)
     if (!def) return
     this.loading = true
@@ -231,7 +265,7 @@ export struct AggregatePane {
     } else {
       Text(this.hasMore ? '统计已加载的 ' + this.posts.length + ' 条时刻，可在下方加载更多' :
         '共 ' + this.posts.length + ' 条时刻').fontSize(13).fontColor(C.muted)
-      ForEach(groupTrips(this.chain.payload?.trips ?? [], this.posts), (section: TripSection) => {
+      ForEach(this.tripSections, (section: TripSection) => {
         Column({ space: 6 }) {
           Text(section.trip.name + ' · ' + section.moments.length + ' 条').fontWeight(FontWeight.Medium)
             .fontSize(17).fontColor(C.ink)
@@ -254,71 +288,14 @@ export struct AggregatePane {
           }, (m: Moment) => m.id)
         }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor(C.surface).borderRadius(16)
           .border({ width: 1, color: C.line })
-      })
+      }, (section: TripSection) => section.trip.name + ':' + section.trip.start + ':' + section.moments.length)
     }
-  }
-
-  private wallColumns(): number {
-    if (this.wallWidth >= 720) return 5
-    if (this.wallWidth >= 520) return 4
-    return 3
-  }
-
-  @Builder
-  mediaWall() {
-    Column({ space: 12 }) {
-      if (groupMediaWall(this.posts).length === 0) {
-        Feedback({ message: this.hasMore ? '当前已加载的时刻还没有照片或视频，可在下方加载更多' : '这条链还没有照片或视频' })
-      } else {
-        ForEach(groupMediaWall(this.posts), (month: MediaWallMonth) => {
-          Column({ space: 8 }) {
-            Row() {
-              Text(month.label).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink).layoutWeight(1)
-              Text(month.items.length + ' 项').fontSize(12).fontColor(C.muted)
-            }.width('100%')
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(month.items, (entry: MediaWallItem) => {
-                Stack() {
-                  if (preview(entry.media)) {
-                    Image(preview(entry.media)).width('100%').height('100%').objectFit(ImageFit.Cover)
-                      .syncLoad(false).sourceSize({ width: 360, height: 360 })
-                  } else {
-                    Text(entry.media.mime.startsWith('video/') ? '视频' : '照片').fontSize(12).fontColor(C.muted)
-                  }
-                  if (entry.media.mime.startsWith('video/')) {
-                    Column() {
-                      Row({ space: 3 }) {
-                        SymbolGlyph($r('sys.symbol.video')).fontSize(12).fontColor([Color.White])
-                        if (entry.media.duration) {
-                          Text(Math.floor(entry.media.duration / 60) + ':' +
-                            String(Math.floor(entry.media.duration % 60)).padStart(2, '0'))
-                            .fontSize(11).fontColor(Color.White)
-                        }
-                      }.padding({ left: 5, right: 5, top: 2, bottom: 2 }).backgroundColor('#80000000').borderRadius(5)
-                    }.width('100%').height('100%').padding(5).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.End)
-                  }
-                }
-                .width((100 / this.wallColumns()).toFixed(2) + '%').aspectRatio(1).padding(2)
-                .borderRadius(8).clip(true).backgroundColor(C.fieldBg)
-                .accessibilityText((entry.media.mime.startsWith('video/') ? '视频，' : '照片，') + entry.happenedAt)
-                .onClick(() => Nav.open('moment', entry.momentId))
-              }, (entry: MediaWallItem) => entry.momentId + ':' + entry.media.id)
-            }.width('100%')
-          }.width('100%').padding(12).backgroundColor(C.surface).borderRadius(16).border({ width: 1, color: C.line })
-        }, (month: MediaWallMonth) => month.key + ':' + month.items.length)
-      }
-    }.width('100%').onAreaChange((_old: Area, area: Area) => {
-      const w = Number(area.width)
-      if (w > 0) this.wallWidth = w
-    })
   }
 
   build() {
     Column({ space: 12 }) {
       if (this.view === 'trips') {
         this.trips()
-      } else if (this.view === 'media-wall') {
-        this.mediaWall()
       } else if (this.loading) {
         LoadingProgress().width(32).height(32).color(C.action)
       } else if (this.error) {

@@ -50,6 +50,7 @@
     }],
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_NETWORK_INFO" },
       { "name": "ohos.permission.MICROPHONE", "reason": "$string:voice", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
       { "name": "ohos.permission.APPROXIMATELY_LOCATION", "reason": "$string:place", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
       { "name": "ohos.permission.LOCATION", "reason": "$string:place", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } }

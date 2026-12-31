@@ -2,12 +2,12 @@ import { LengthMetrics } from '@kit.ArkUI'
 import { C, api, Nav, Header, errorText } from '../core/Core'
 import { transientFailure } from '../core/Session'
 import {
-  Chain, Filter, localTime, Memories, MemoryIndex, Moment, MomentList, Named,
-  Recap, Recaps, recapLabel, searchSummary, TagList, ViewDef, TimelineRows, writableChain, previousResults,
-  retainContent, compactPane, headerCompose
+  buildMediaWallRows, Chain, Filter, localTime, MediaWallItem, MediaWallRow, Memories, MemoryIndex, Moment,
+  MomentList, momentReuseId, Named, Recap, Recaps, recapLabel, searchSummary, TagList, ViewDef, TimelineRows,
+  writableChain, previousResults, retainContent, compactPane, headerCompose
 } from './TimelineModel'
-import { Feedback, MomentCard, resolveCards, TimelineIcon } from './Cards'
-import { readCachedChains, readCachedMoments, writeCachedChains, writeCachedMoments } from './FeedCache'
+import { Feedback, MomentCard, resolveCards, Thumbnail, TimelineIcon } from './Cards'
+import { readCachedChainsAsync, readCachedMomentsAsync, writeCachedChains, writeCachedMoments } from './FeedCache'
 import { ChainMark, MemberMark, swatch } from '../chains/Identity'
 import { fallbackColor, Member } from '../chains/ChainModel'
 import { AggregatePane } from './Views'
@@ -66,6 +66,21 @@ class MomentSource extends TimelineRows implements IDataSource {
       if (post) l.onDataChange(index)
       else l.onDataDelete(index)
     })
+  }
+}
+
+class WallRowSource implements IDataSource {
+  items: MediaWallRow[] = []
+  private listeners: Set<DataChangeListener> = new Set()
+
+  totalCount(): number { return this.items.length }
+  getData(index: number): MediaWallRow { return this.items[index] }
+  registerDataChangeListener(listener: DataChangeListener): void { this.listeners.add(listener) }
+  unregisterDataChangeListener(listener: DataChangeListener): void { this.listeners.delete(listener) }
+
+  replace(next: MediaWallRow[]): void {
+    this.items = next
+    this.listeners.forEach((l: DataChangeListener) => l.onDataReloaded())
   }
 }
 
@@ -140,14 +155,25 @@ struct Timeline {
   @State views: ViewDef[] = []
   @State view: string = 'timeline'
   private rows: MomentSource = new MomentSource()
+  private wallRows: WallRowSource = new WallRowSource()
   private chainNames: Map<string, string> = new Map()
   @State rowCount: number = 0
+  @State wallCount: number = 0
+  @State wallColumns: number = 3
   @State tripRows: Moment[] = []
   @State compact: boolean = false
   @State filterMenu: boolean = true
   @State inset: number = 16
   @State writeInHeader: boolean = false
   @State displayedQuery: string = ''
+  private readonly handlePersonFilter = (person: Named): void => {
+    this.person = this.person?.id === person.id ? undefined : person
+    this.restart()
+  }
+  private readonly handlePlaceFilter = (place: string): void => {
+    this.criteria.place = this.criteria.place === place ? '' : place
+    this.restart()
+  }
   @StorageProp('chainList') @Watch('sharedChainsChanged') sharedChains: Chain[] = []
   @StorageProp('removedChain') @Watch('removeChain') removedChain: string = ''
   private chainVersion: number = 0
@@ -182,10 +208,7 @@ struct Timeline {
     this.criteria.chainId = this.routeId
     if (this.mode === 'feed') {
       if (this.sharedChains.length) this.acceptChains(this.sharedChains.slice())
-      else if (api.userId) {
-        const cachedChains = readCachedChains(api.userId)
-        if (cachedChains.length) this.acceptChains(cachedChains)
-      }
+      else this.hydrateChains()
     }
     this.hydrateCache()
     this.reload()
@@ -199,16 +222,31 @@ struct Timeline {
     return ''
   }
 
+  private hydrateChains(): void {
+    const owner = api.userId
+    if (!owner) return
+    const version = this.chainVersion
+    readCachedChainsAsync(owner).then((cached: Chain[]) => {
+      if (!cached.length || owner !== api.userId || version !== this.chainVersion || this.chains.length) return
+      this.acceptChains(cached)
+    }).catch(() => {})
+  }
+
   private hydrateCache(): void {
     const key = this.cacheKey()
-    if (!key || !api.userId) return
-    const cached = readCachedMoments(api.userId, key)
-    if (!cached.length) return
-    this.rows.replace(cached)
-    this.rows.resetView()
-    this.loadedScope = this.mode + ':' + this.criteria.chainId
-    this.syncRows()
-    this.loading = false
+    const owner = api.userId
+    if (!key || !owner) return
+    const expectedScope = this.mode + ':' + this.criteria.chainId
+    readCachedMomentsAsync(owner, key).then((cached: Moment[]) => {
+      // Only hydrate if no live response has populated this view yet.
+      if (!cached.length || owner !== api.userId || this.loadedScope || this.rows.items.length ||
+        this.cacheKey() !== key) return
+      this.rows.replace(cached)
+      this.rows.resetView()
+      this.loadedScope = expectedScope
+      this.syncRows()
+      this.loading = false
+    }).catch(() => {})
   }
 
   aboutToDisappear(): void {
@@ -216,17 +254,32 @@ struct Timeline {
     this.metaGen++
     this.tagGen++
     this.rows.replace([])
+    this.wallRows.replace([])
+  }
+
+  private rebuildMediaWall(): void {
+    if (this.view !== 'media-wall') return
+    const next = buildMediaWallRows(this.rows.items, this.wallColumns)
+    this.wallRows.replace(next)
+    this.wallCount = next.length
   }
 
   private syncRows(): void {
     this.rowCount = this.rows.items.length
-    if (this.view === 'trips' || this.view === 'media-wall') this.tripRows = this.rows.items.slice()
+    if (this.view === 'trips') this.tripRows = this.rows.items.slice()
+    if (this.view === 'media-wall') this.rebuildMediaWall()
   }
 
   private changeView(key: string): void {
     if (key === this.view) return
     this.view = key
-    this.tripRows = key === 'trips' || key === 'media-wall' ? this.rows.items.slice() : []
+    this.tripRows = key === 'trips' ? this.rows.items.slice() : []
+    if (key === 'media-wall') {
+      this.rebuildMediaWall()
+    } else if (this.wallCount) {
+      this.wallRows.replace([])
+      this.wallCount = 0
+    }
     this.scroller.scrollToIndex(0)
   }
 
@@ -803,16 +856,38 @@ struct Timeline {
         ListItem() {
           MomentCard({ post: m, chain: this.chain, filterable: true,
             originName: this.chainNames.get(m.chainId) ?? '',
-            personAction: (person: Named) => {
-              this.person = this.person?.id === person.id ? undefined : person
-              this.restart()
-            },
-            placeAction: (place: string) => {
-              this.criteria.place = this.criteria.place === place ? '' : place
-              this.restart()
-            } })
+            personAction: this.handlePersonFilter,
+            placeAction: this.handlePlaceFilter })
+            .reuseId(momentReuseId(m, api.userId))
         }
       }, (m: Moment) => this.rows.key(m.id))
+    } else if (this.view === 'media-wall') {
+      if (this.wallCount === 0 && !this.loading) {
+        ListItem() {
+          Feedback({ message: this.cursor ? '当前已加载的时刻还没有照片或视频，可在下方加载更多' : '这条链还没有照片或视频' })
+        }
+      } else {
+        LazyForEach(this.wallRows, (row: MediaWallRow) => {
+          ListItem() {
+            if (row.kind === 'header') {
+              Row() {
+                Text(row.label).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink).layoutWeight(1)
+                Text(row.count + ' 项').fontSize(12).fontColor(C.muted)
+              }.width('100%').padding({ top: 6, bottom: 2 })
+            } else {
+              Row() {
+                ForEach(row.items, (entry: MediaWallItem) => {
+                  Stack() {
+                    Thumbnail({ item: entry.media, decodeSize: 360 })
+                  }.width((100 / row.count).toFixed(2) + '%').aspectRatio(1).padding(2)
+                    .accessibilityText((entry.media.mime.startsWith('video/') ? '视频，' : '照片，') + entry.happenedAt)
+                    .onClick(() => Nav.open('moment', entry.momentId))
+                }, (entry: MediaWallItem) => entry.momentId + ':' + entry.media.id)
+              }.width('100%')
+            }
+          }
+        }, (row: MediaWallRow) => row.key)
+      }
     } else if (this.chain) {
       ListItem() {
         AggregatePane({ view: this.view, chain: this.chain!, posts: this.tripRows, hasMore: !!this.cursor })
@@ -880,6 +955,11 @@ struct Timeline {
         this.compact = compactPane(width, height)
         this.filterMenu = width < 480
         this.writeInHeader = headerCompose(this.mode, width, height)
+        const nextCols = width >= 720 ? 5 : width >= 520 ? 4 : 3
+        if (nextCols !== this.wallColumns) {
+          this.wallColumns = nextCols
+          if (this.view === 'media-wall') this.rebuildMediaWall()
+        }
       })
   }
 }

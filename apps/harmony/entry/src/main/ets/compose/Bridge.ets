@@ -4,9 +4,9 @@ import { systemShare } from '@kit.ShareKit'
 import { api, confirmAction, errorText, Nav, toast } from '../core/Core'
 import { Page } from '../core/Model'
 import { decodeDraft, exportDraft, ImportItem, importSelection, ImportSelection, shareKindFromPath, Snapshot } from './Draft'
-import { createDraftSlot, draftCount, hasDraft, listDrafts, readDraft, removeDraft } from './Local'
+import { createDraftSlot, draftCount, hasDraft, invalidateDraftCountCache, isDraftSlotLocked, listDrafts, readDraft, removeDraft } from './Local'
 
-export { draftCount, hasDraft, listDrafts }
+export { draftCount, hasDraft, invalidateDraftCountCache, listDrafts }
 
 const KEY = 'moment.editor.v1'
 interface PreparedShare { selection?: ImportSelection; error?: Error }
@@ -214,6 +214,10 @@ export function openDraft(slot?: string): void {
   }
   try {
     const targetSlot = slot !== undefined ? slot : (listDrafts(api.userId)[0]?.id ?? '')
+    if (isDraftSlotLocked(api.userId, targetSlot)) {
+      toast('这条时刻正在后台发布中')
+      return
+    }
     const data = readDraft(api.userId, targetSlot)
     if (data) open({ owner: api.userId, resume: data, draftSlot: targetSlot })
     else toast('没有待编辑的草稿')
@@ -230,7 +234,7 @@ export function openComposeMode(mode: string): void {
     return
   }
   const kind = ['text', 'media', 'video', 'voice'].includes(mode) ? mode : 'text'
-  open({ owner: api.userId, initialType: kind, draftSlot: hasDraft() ? createDraftSlot() : '' })
+  open({ owner: api.userId, initialType: kind, draftSlot: hasDraft(undefined, true) ? createDraftSlot() : '' })
 }
 
 export async function deliverCompose(): Promise<boolean> {
@@ -278,8 +282,8 @@ export async function deliverCompose(): Promise<boolean> {
     if (Nav.guard) return false
     dismissCompose()
     // Multi-draft storage lets every incoming share open straight into its own
-    // new draft slot without overwriting existing saved drafts.
-    entry.draftSlot = hasDraft() ? createDraftSlot() : ''
+    // new draft slot without overwriting existing saved or uploading drafts.
+    entry.draftSlot = hasDraft(undefined, true) ? createDraftSlot() : ''
     open(entry)
     return true
   } catch (e) {
