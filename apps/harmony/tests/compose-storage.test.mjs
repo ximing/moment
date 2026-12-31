@@ -32,7 +32,13 @@ function harness(t) {
     mkdirSync: (path, recursive) => fs.mkdirSync(path, { recursive }), rmdirSync: fs.rmdirSync,
     unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, accessSync: fs.existsSync, statSync: fs.statSync,
     readTextSync: path => fs.readFileSync(path, 'utf8'), listFileSync: fs.readdirSync,
-    open: async path => ({ fd: fs.openSync(path, 'r') }), close: async f => fs.closeSync(f.fd),
+    open: async (path, flags) => ({ fd: fs.openSync(path, flags ? 'w' : 'r') }),
+    write: async (fd, bytes) => fs.writeSync(fd, new Uint8Array(bytes)),
+    fsync: async fd => fs.fsyncSync(fd),
+    rename: async (src, dst) => fs.renameSync(src, dst),
+    listFile: async path => fs.readdirSync(path),
+    unlink: async path => fs.unlinkSync(path),
+    close: async f => fs.closeSync(f.fd),
     copyFile: async (fd, path) => fs.writeFileSync(path, fs.readFileSync(fd))
   }
   const imports = {
@@ -146,8 +152,8 @@ test('only trusted continuation can restore metadata, and only for the signed-in
   assert.equal(bridge.takeLaunch(), undefined)
 })
 
-test('sharing opens compose directly when no draft exists, prompts before replacing an existing draft, and rejects private or stale shares', async t => {
-  const { api, Nav, bridge, local, decline, accept, confirmCount } = harness(t)
+test('sharing opens compose directly into a new draft slot without overwriting existing drafts, and rejects private or stale shares', async t => {
+  const { api, Nav, bridge, local, confirmCount } = harness(t)
   const action = 'ohos.want.action.sendData'
   const records = [
     { utd: 'image', uri: 'file://media/Photo/123/photo.jpg' },
@@ -163,6 +169,7 @@ test('sharing opens compose directly when no draft exists, prompts before replac
   const first = bridge.takeLaunch()
   assert.equal(first.share.type, 'media')
   assert.deepEqual(first.share.uris, [records[0].uri, records[1].uri])
+  assert.equal(first.draftSlot, '')
   assert.equal(Nav.stack.at(-1).page, 'compose')
 
   // When ComposePage is already open, live share delivers directly to ComposeLifecycle.receiveShare.
@@ -185,22 +192,57 @@ test('sharing opens compose directly when no draft exists, prompts before replac
   assert.ok(await bridge.deliverCompose())
   assert.equal(bridge.takeLaunch(), undefined)
 
-  // Existing local draft requires user confirmation before replacing.
+  // With multi-draft box, an incoming share opens a fresh draft slot directly without clobbering existing saved drafts.
   api.userId = 'alice'
   local.writeDraft(snapshot('alice'), true)
-  decline()
   bridge.receiveCompose({ action, records })
   assert.ok(await bridge.deliverCompose())
-  assert.equal(confirmCount(), 1)
-  assert.equal(bridge.takeLaunch(), undefined)
-  assert.deepEqual(Nav.stack, [])
-
-  accept()
-  bridge.receiveCompose({ action, records })
-  assert.ok(await bridge.deliverCompose())
-  assert.equal(confirmCount(), 2)
-  assert.equal(bridge.takeLaunch().share.uris.length, 2)
+  assert.equal(confirmCount(), 0)
+  const launched = bridge.takeLaunch()
+  assert.equal(launched.share.uris.length, 2)
+  assert.ok(launched.draftSlot.startsWith('d-'))
+  assert.equal(local.readDraft('alice', '').content, snapshot('alice').content)
   assert.equal(Nav.stack.at(-1).page, 'compose')
+
+  // Drag & drop and desktop shortcuts route cleanly through Bridge.
+  Nav.stack = []
+  assert.ok(bridge.receiveDroppedItems([{ kind: 'image', value: 'file://media/Photo/999/drop.jpg' }]))
+  assert.ok(await bridge.deliverCompose())
+  assert.equal(bridge.takeLaunch().share.uris[0], 'file://media/Photo/999/drop.jpg')
+  Nav.stack = []
+  bridge.openComposeMode('voice')
+  const modeLaunch = bridge.takeLaunch()
+  assert.equal(modeLaunch.initialType, 'voice')
+  assert.ok(modeLaunch.draftSlot.startsWith('d-'))
+})
+
+test('multi-draft box stores independent drafts, supports async non-blocking writes, and clears cleanly', async t => {
+  const { local } = harness(t)
+  const slotA = local.createDraftSlot()
+  const slotB = local.createDraftSlot()
+  const snapA = snapshot('alice')
+  snapA.content = '第一份草稿'
+  const snapB = snapshot('alice')
+  snapB.content = '第二份草稿'
+  const snapB2 = snapshot('alice')
+  snapB2.content = '第二份草稿-更新'
+
+  local.writeDraft(snapA, true, slotA)
+  const p1 = local.writeDraftAsync(snapB, false, slotB)
+  const p2 = local.writeDraftAsync(snapB2, true, slotB)
+  await Promise.all([p1, p2])
+
+  assert.equal(local.draftCount('alice'), 2)
+  const list = local.listDrafts('alice')
+  assert.equal(list.length, 2)
+  assert.equal(local.readDraft('alice', slotA).content, '第一份草稿')
+  assert.equal(local.readDraft('alice', slotB).content, '第二份草稿-更新')
+
+  local.removeDraft('alice', slotA)
+  assert.equal(local.draftCount('alice'), 1)
+  assert.equal(local.readDraft('alice', slotB).content, '第二份草稿-更新')
+  local.removeDraft('alice')
+  assert.equal(local.draftCount('alice'), 0)
 })
 
 test('do not claim an editor was saved when an unavailable file service silently drops a rename', t => {

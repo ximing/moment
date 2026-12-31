@@ -1,4 +1,5 @@
 import { abilityAccessCtrl } from '@kit.AbilityKit'
+import { dataSharePredicates } from '@kit.ArkData'
 import { util } from '@kit.ArkTS'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { camera, cameraPicker } from '@kit.CameraKit'
@@ -8,9 +9,9 @@ import { geoLocationManager } from '@kit.LocationKit'
 import { map, mapCommon, sceneMap } from '@kit.MapKit'
 import { media } from '@kit.MediaKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
-import { context } from '../core/Core'
+import { baseContext, context } from '../core/Core'
 import { coordinate, Coords, ExifInfo, exifWall, invertCoordinate, needsGcj02Inverse, normalizeVideoMime,
-  PickedPlace, pickedPlaceName } from './Draft'
+  PickedPlace, pickedPlaceName, shareKindFromPath } from './Draft'
 
 const MB = 1024 * 1024
 
@@ -35,28 +36,112 @@ export function removeAsset(item?: Asset): void {
   removeAsset(item.poster)
 }
 
-function cacheFile(ext: string): string {
-  return context().cacheDir + '/moment-' + util.generateRandomUUID() + ext
+export interface PickedMedia {
+  uri: string
+  isVideo: boolean
+  movingPhoto?: boolean
+  temporary?: boolean
 }
 
-export async function choose(isVideo: boolean, capture: boolean, limit: number): Promise<string[]> {
+function cacheFile(ext: string): string {
+  return baseContext().cacheDir + '/moment-' + util.generateRandomUUID() + ext
+}
+
+// Attempt to extract the short video stream of a picker-selected Moving Photo
+// when the user kept the moving-photo badge enabled. Falls back cleanly to the
+// static JPEG image if unavailable on the current OS/permission level.
+async function extractMovingPhotoVideo(photoUri: string): Promise<string> {
+  const ctx = baseContext()
+  const helper = photoAccessHelper.getPhotoAccessHelper(ctx)
+  let fetchResult: photoAccessHelper.FetchResult<photoAccessHelper.PhotoAsset> | undefined = undefined
+  try {
+    const predicates = new dataSharePredicates.DataSharePredicates()
+    predicates.equalTo(photoAccessHelper.PhotoKeys.URI, photoUri)
+    fetchResult = await helper.getAssets({ fetchColumns: [], predicates: predicates })
+    const asset = await fetchResult.getFirstObject()
+    if (!asset) return ''
+    const moving = await new Promise<photoAccessHelper.MovingPhoto | undefined>((resolve) => {
+      let settled = false
+      const done = (value?: photoAccessHelper.MovingPhoto): void => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      }
+      const timer = setTimeout(() => done(undefined), 4000)
+      photoAccessHelper.MediaAssetManager.requestMovingPhoto(ctx, asset, {
+        deliveryMode: photoAccessHelper.DeliveryMode.FAST_MODE
+      }, {
+        onDataPrepared: (mp: photoAccessHelper.MovingPhoto): void => {
+          clearTimeout(timer)
+          done(mp)
+        }
+      }).catch(() => {
+        clearTimeout(timer)
+        done(undefined)
+      })
+    })
+    if (!moving) return ''
+    const destPath = cacheFile('.mp4')
+    const placeholder = await fileIo.open(destPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY)
+    await fileIo.close(placeholder).catch(() => {})
+    const destUri = fileUri.getUriFromPath(destPath)
+    await moving.requestContent(photoAccessHelper.ResourceType.VIDEO_RESOURCE, destUri)
+    if (fileIo.accessSync(destPath) && fileIo.statSync(destPath).size > 0) return destPath
+    try { fileIo.unlinkSync(destPath) } catch {}
+    return ''
+  } catch {
+    return ''
+  } finally {
+    try { fetchResult?.close() } catch {}
+    await helper.release().catch(() => {})
+  }
+}
+
+export async function chooseMedia(mode: 'image' | 'video' | 'mixed', capture: boolean, limit: number): Promise<PickedMedia[]> {
   try {
     if (capture) {
+      const isVideo = mode === 'video'
       const modes = [isVideo ? cameraPicker.PickerMediaType.VIDEO : cameraPicker.PickerMediaType.PHOTO]
       const result = await cameraPicker.pick(context(), modes, {
         cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK, videoDuration: 300
       })
-      return result.resultCode === 0 && result.resultUri ? [result.resultUri] : []
+      return result.resultCode === 0 && result.resultUri ? [{ uri: result.resultUri, isVideo: isVideo }] : []
     }
-    const result = await new photoAccessHelper.PhotoViewPicker().select({
-      MIMEType: isVideo ? photoAccessHelper.PhotoViewMIMETypes.VIDEO_TYPE : photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE,
-      maxSelectNumber: limit
-    })
-    return result.photoUris.slice(0, limit)
+    const options = new photoAccessHelper.PhotoSelectOptions()
+    options.MIMEType = mode === 'video'
+      ? photoAccessHelper.PhotoViewMIMETypes.VIDEO_TYPE
+      : mode === 'mixed'
+        ? photoAccessHelper.PhotoViewMIMETypes.IMAGE_VIDEO_TYPE
+        : photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE
+    options.maxSelectNumber = limit
+    if (mode === 'mixed') options.isMovingPhotoBadgeShown = true
+    const result = await new photoAccessHelper.PhotoViewPicker().select(options)
+    const uris = result.photoUris.slice(0, limit)
+    const badgeStates = result.movingPhotoBadgeStates
+    const picked: PickedMedia[] = []
+    for (let i = 0; i < uris.length; i++) {
+      const uri = uris[i]
+      const isVid = mode === 'video' || (mode === 'mixed' && shareKindFromPath(uri) === 'video')
+      if (!isVid && mode === 'mixed' && badgeStates &&
+        badgeStates[i] === photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_ENABLED) {
+        const clipPath = await extractMovingPhotoVideo(uri)
+        if (clipPath) {
+          picked.push({ uri: clipPath, isVideo: true, movingPhoto: true, temporary: true })
+          continue
+        }
+      }
+      picked.push({ uri: uri, isVideo: isVid })
+    }
+    return picked
   } catch (e) {
     if (/cancel/i.test((e as Error).message || '')) return []
     throw new Error(capture ? '无法打开相机' : '无法读取相册')
   }
+}
+
+export async function choose(isVideo: boolean, capture: boolean, limit: number): Promise<string[]> {
+  const picked = await chooseMedia(isVideo ? 'video' : 'image', capture, limit)
+  return picked.map((item: PickedMedia) => item.uri)
 }
 
 async function jpeg(pixels: image.PixelMap): Promise<Asset> {

@@ -10,9 +10,30 @@ import { C } from './Colors'
 export { C }
 export const WEB = 'https://moment.aimo.plus'
 let ui: UIContext
+let hostContext: common.Context | undefined = undefined
+let sharedSession: rcp.Session | undefined = undefined
 
-export function mount(value: UIContext): void { ui = value }
-export function context(): common.UIAbilityContext { return ui.getHostContext() as common.UIAbilityContext }
+export function mount(value: UIContext): void {
+  ui = value
+  try { hostContext = value.getHostContext() } catch {}
+}
+export function bindContext(value: common.Context): void { hostContext = value }
+export function baseContext(): common.Context {
+  if (hostContext) return hostContext
+  return ui.getHostContext() as common.Context
+}
+export function context(): common.UIAbilityContext { return baseContext() as common.UIAbilityContext }
+export function resetHttpSession(): void {
+  const current = sharedSession
+  sharedSession = undefined
+  if (current) {
+    try { current.close() } catch {}
+  }
+}
+function httpSession(): rcp.Session {
+  if (!sharedSession) sharedSession = rcp.createSession()
+  return sharedSession
+}
 export function toast(message: string): void {
   try { ui.getPromptAction().showToast({ message: message, duration: 2200 }) } catch {}
 }
@@ -41,9 +62,8 @@ async function send(method: string, path: string, token: string, body?: Object):
   const headers: rcp.RequestHeaders = { 'accept': 'application/json' }
   if (token) headers.authorization = 'Bearer ' + token
   if (body !== undefined) headers['content-type'] = 'application/json'
-  let session: rcp.Session | undefined = undefined
+  const session = httpSession()
   try {
-    session = rcp.createSession()
     const req = new rcp.Request(WEB + path,method,headers,body === undefined ? undefined : JSON.stringify(body))
     req.configuration = {
       transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: 90000 } }
@@ -55,13 +75,15 @@ async function send(method: string, path: string, token: string, body?: Object):
     return response(res.statusCode,res.toString() || '')
   } catch (e) {
     if (e instanceof RequestError) throw e
+    if (sharedSession === session) resetHttpSession()
     throw new Error('NETWORK_ERROR')
-  } finally { session?.close() }
+  }
 }
 
 export const api: Session = new Session(new SecureStore(),send,(user: Profile | null) => {
   if (user) AppStorage.setOrCreate('profile',user)
   else {
+    resetHttpSession()
     const empty: Profile = { id: '', nickname: '', email: '', avatarUrl: null }
     AppStorage.setOrCreate('profile',empty)
     Nav.reset()

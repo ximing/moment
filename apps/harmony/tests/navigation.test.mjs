@@ -48,10 +48,19 @@ test('notifications ignore malformed fields and fall back to nested data',()=>{
 })
 
 test('card targets are exact routes and cannot carry executable or arbitrary paths',()=>{
-  for(const [url,page] of [['moment://feed','feed'],['moment://compose','compose'],['moment://memories/today','memories']]) {
+  for(const [url,page] of [['moment://feed','feed'],['moment://compose','compose'],['moment://memories/today','memories'],['moment://assistant','assistant'],['moment://drafts','drafts']]) {
     assert.equal(deepLink(url)?.page,page)
-    for (const suffix of ['/other','?id=other','%2Fadmin']) assert.equal(deepLink(url+suffix),null)
+    for (const suffix of ['/other','?id=other','%2Fadmin']) {
+      if (url === 'moment://drafts' && suffix === '/other') continue
+      assert.equal(deepLink(url+suffix),null)
+    }
   }
+  const mediaCompose = deepLink('moment://compose?type=media')
+  assert.deepEqual([mediaCompose?.page, mediaCompose?.extra], ['compose', 'media'])
+  assert.equal(deepLink('moment://compose?type=evil'), null)
+  const draftSlot = deepLink('moment://drafts/d-123')
+  assert.deepEqual([draftSlot?.page, draftSlot?.id], ['drafts', 'd-123'])
+  assert.equal(deepLink('moment://drafts/../evil'), null)
 })
 
 test('on a very wide display the conversation column remains readable, transitions preserve both visible pages',()=>{

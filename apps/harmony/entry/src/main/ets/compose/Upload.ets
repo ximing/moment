@@ -82,13 +82,22 @@ async function transfer(asset: Asset, order: number, progress: Progress, epoch: 
     if (ticket.method === 'put' && ticket.url && asset.size <= 5 * 1024 * 1024) {
       await put(ticket.url, asset, 0, asset.size, progress, 1)
     } else if (ticket.method === 'multipart') {
+      const partBytes = new Map<number, number>()
+      const reportPart = (partStart: number, sent: number): void => {
+        partBytes.set(partStart, Math.max(partBytes.get(partStart) ?? 0, sent))
+        let totalSent = 0
+        partBytes.forEach((value: number) => { totalSent += value })
+        progress(totalSent)
+      }
       body.parts = await uploadParts(ticket, asset.size, async (batch: PartRequest) => {
         if (api.epoch !== epoch) throw new Error('已取消上传')
         return api.post<PartBatch>(path + '/parts', batch)
       }, async (url: string, start: number, length: number) => {
         if (api.epoch !== epoch) throw new Error('已取消上传')
-        return put(url, asset, start, length, progress)
-      })
+        return put(url, asset, start, length, (loaded: number) => {
+          reportPart(start, Math.max(0, loaded - start))
+        })
+      }, 3)
     } else {
       throw new Error('媒体上传方式无效')
     }

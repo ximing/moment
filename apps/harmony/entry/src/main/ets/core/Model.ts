@@ -105,7 +105,7 @@ export class Layout {
   }
 
   contentWidth(page: string): number {
-    if (['profile','password','theme','invite','me','newChain'].includes(page)) return 560
+    if (['profile','password','theme','invite','me','newChain','drafts'].includes(page)) return 560
     if (page === 'compose' || page === 'settings') return 780
     return 860
   }
@@ -120,6 +120,12 @@ export class Layout {
 export function deepLink(url: string): Page | null {
   if (url === 'moment://feed') return new Page('feed')
   if (url === 'moment://compose') return new Page('compose')
+  const composeMode = /^moment:\/\/compose\?type=(text|media|video|voice)$/.exec(url)
+  if (composeMode) return new Page('compose', '', composeMode[1])
+  if (url === 'moment://assistant') return new Page('assistant')
+  if (url === 'moment://drafts') return new Page('drafts')
+  const draftRoute = /^moment:\/\/drafts\/([a-zA-Z0-9_-]{1,128})$/.exec(url)
+  if (draftRoute) return new Page('drafts', draftRoute[1])
   if (url === 'moment://memories/today') return new Page('memories')
   const sub = /^moment:\/\/\/?chains\/([a-zA-Z0-9_-]{1,256})\/(settings|recaps\/(\d{4}-(?:0[1-9]|1[0-2])))\/?(?:[?#].*)?$/.exec(url)
   if (sub) return sub[2] === 'settings' ? new Page('settings',sub[1]) : new Page('recap',sub[1],sub[3])

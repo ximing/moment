@@ -1,4 +1,5 @@
 import { api, C, Nav, errorText } from '../core/Core'
+import { draftCount } from '../compose/Bridge'
 import { transientFailure } from '../core/Session'
 import { ChainMark } from '../chains/Identity'
 
@@ -16,6 +17,8 @@ export struct Side {
   @StorageProp('revision') @Watch('refresh') revision: number = 0
   @StorageProp('chainList') @Watch('syncChains') synced: Shortcut[] = []
   @StorageProp('removedChain') @Watch('removeChain') removedChain: string = ''
+  @StorageProp('draftRevision') @Watch('syncDrafts') draftRevision: number = 0
+  @State draftTotal: number = draftCount()
   @State chains: Shortcut[] = []
   @State error: string = ''
   @State busy: boolean = true
@@ -35,6 +38,8 @@ export struct Side {
     this.busy = false
     this.chains = this.chains.filter((item: Shortcut) => item.id !== id)
   }
+
+  private syncDrafts(): void { this.draftTotal = draftCount() }
 
   private syncChains(): void {
     this.generation++
@@ -86,6 +91,10 @@ export struct Side {
           this.link('问问时刻',$r('sys.symbol.wand_and_stars'),'assistant')
           this.separator(47)
           this.link('搜索时刻',$r('sys.symbol.magnifyingglass'),'search')
+          if (this.draftTotal > 0) {
+            this.separator(47)
+            this.link('草稿箱（' + this.draftTotal + '）',$r('sys.symbol.notepad'),'drafts')
+          }
           if (this.tab === 'chains') {
             this.separator(47)
             this.link('接受邀请',$r('sys.symbol.link'),'invite')

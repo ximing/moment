@@ -4,8 +4,10 @@ import { api, C, errorText, Nav } from '../core/Core'
 import { iconLabel } from '../core/Icons'
 import { shortTime } from '../core/Time'
 import { Feedback, TimelineIcon } from './Cards'
+import { needsGcj02Inverse } from '../compose/Draft'
 import {
-  Chain, Moment, TripSection, ViewDef, filterParam, groupTrips, localTime, metricTitle, wallTime
+  Chain, GeoPoint, groupMediaWall, groupTrips, localTime, mapBoundsOf, MediaWallItem, MediaWallMonth,
+  metricTitle, Moment, preview, TripSection, ViewDef, filterParam, wallTime
 } from './TimelineModel'
 
 interface Measurement { value: number; metric: string; unit: string; happenedAt: string }
@@ -58,6 +60,7 @@ function curves(points: Measurement[]): Curve[] {
 
 function coordinates(pin: Pin): mapCommon.LatLng {
   const wgs84: mapCommon.LatLng = { latitude: pin.lat, longitude: pin.lng }
+  if (!needsGcj02Inverse({ lat: pin.lat, lng: pin.lng })) return wgs84
   try {
     return map.convertCoordinateSync(mapCommon.CoordinateType.WGS84, mapCommon.CoordinateType.GCJ02, wgs84)
   } catch {
@@ -73,6 +76,8 @@ function pinText(pin: Pin): string {
 struct FootprintMap {
   @Prop points: Pin[]
   @State failed: boolean = false
+  private controller?: map.MapComponentController
+
   private initial(): mapCommon.MapOptions {
     return { position: { target: coordinates(this.points[0]), zoom: 10 } }
   }
@@ -82,9 +87,34 @@ struct FootprintMap {
       this.failed = true
       return
     }
+    this.controller = controller
+    const mapped: GeoPoint[] = []
     this.points.forEach((pin: Pin) => {
-      controller.addMarker({ position: coordinates(pin), title: pinText(pin) }).catch(() => this.failed = true)
+      const pos = coordinates(pin)
+      mapped.push({ lat: pos.latitude, lng: pos.longitude })
+      controller.addMarker({
+        position: pos,
+        title: pinText(pin),
+        snippet: pin.momentId,
+        clickable: true
+      }).catch(() => this.failed = true)
     })
+    const bounds = mapBoundsOf(mapped)
+    if (bounds) {
+      try {
+        const region: mapCommon.LatLngBounds = {
+          southwest: { latitude: bounds.swLat, longitude: bounds.swLng },
+          northeast: { latitude: bounds.neLat, longitude: bounds.neLng }
+        }
+        controller.animateCamera(map.newLatLngBounds(region, 80), 300)
+      } catch {}
+    }
+    try {
+      controller.on('markerClick', (marker: map.Marker) => {
+        const id = marker.getSnippet()
+        if (id) Nav.open('moment', id)
+      })
+    } catch {}
   }
 
   build() {
@@ -121,6 +151,7 @@ export struct AggregatePane {
   @State moods: Mood[] = []
   @State error: string = ''
   @State loading: boolean = false
+  @State wallWidth: number = 360
   private gen: number = 0
 
   aboutToAppear(): void {
@@ -129,7 +160,7 @@ export struct AggregatePane {
 
   private async reload(): Promise<void> {
     const gen = ++this.gen
-    if (this.view === 'trips') return
+    if (this.view === 'trips' || this.view === 'media-wall') return
     const def = this.chain.templateManifest?.views?.find((v: ViewDef) => this.view === v.type)
     if (!def) return
     this.loading = true
@@ -227,10 +258,67 @@ export struct AggregatePane {
     }
   }
 
+  private wallColumns(): number {
+    if (this.wallWidth >= 720) return 5
+    if (this.wallWidth >= 520) return 4
+    return 3
+  }
+
+  @Builder
+  mediaWall() {
+    Column({ space: 12 }) {
+      if (groupMediaWall(this.posts).length === 0) {
+        Feedback({ message: this.hasMore ? '当前已加载的时刻还没有照片或视频，可在下方加载更多' : '这条链还没有照片或视频' })
+      } else {
+        ForEach(groupMediaWall(this.posts), (month: MediaWallMonth) => {
+          Column({ space: 8 }) {
+            Row() {
+              Text(month.label).fontSize(15).fontWeight(FontWeight.Medium).fontColor(C.ink).layoutWeight(1)
+              Text(month.items.length + ' 项').fontSize(12).fontColor(C.muted)
+            }.width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(month.items, (entry: MediaWallItem) => {
+                Stack() {
+                  if (preview(entry.media)) {
+                    Image(preview(entry.media)).width('100%').height('100%').objectFit(ImageFit.Cover)
+                      .syncLoad(false).sourceSize({ width: 360, height: 360 })
+                  } else {
+                    Text(entry.media.mime.startsWith('video/') ? '视频' : '照片').fontSize(12).fontColor(C.muted)
+                  }
+                  if (entry.media.mime.startsWith('video/')) {
+                    Column() {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.video')).fontSize(12).fontColor([Color.White])
+                        if (entry.media.duration) {
+                          Text(Math.floor(entry.media.duration / 60) + ':' +
+                            String(Math.floor(entry.media.duration % 60)).padStart(2, '0'))
+                            .fontSize(11).fontColor(Color.White)
+                        }
+                      }.padding({ left: 5, right: 5, top: 2, bottom: 2 }).backgroundColor('#80000000').borderRadius(5)
+                    }.width('100%').height('100%').padding(5).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.End)
+                  }
+                }
+                .width((100 / this.wallColumns()).toFixed(2) + '%').aspectRatio(1).padding(2)
+                .borderRadius(8).clip(true).backgroundColor(C.fieldBg)
+                .accessibilityText((entry.media.mime.startsWith('video/') ? '视频，' : '照片，') + entry.happenedAt)
+                .onClick(() => Nav.open('moment', entry.momentId))
+              }, (entry: MediaWallItem) => entry.momentId + ':' + entry.media.id)
+            }.width('100%')
+          }.width('100%').padding(12).backgroundColor(C.surface).borderRadius(16).border({ width: 1, color: C.line })
+        }, (month: MediaWallMonth) => month.key + ':' + month.items.length)
+      }
+    }.width('100%').onAreaChange((_old: Area, area: Area) => {
+      const w = Number(area.width)
+      if (w > 0) this.wallWidth = w
+    })
+  }
+
   build() {
     Column({ space: 12 }) {
       if (this.view === 'trips') {
         this.trips()
+      } else if (this.view === 'media-wall') {
+        this.mediaWall()
       } else if (this.loading) {
         LoadingProgress().width(32).height(32).color(C.action)
       } else if (this.error) {

@@ -35,6 +35,18 @@ export default class EntryAbility extends UIAbility {
       launch.launchReasonMessage === 'ReasonMessage_SystemShare'
     )) return
     if (push.capture(want)) return
+    const shortcut = want.parameters?.['momentShortcut']
+    if (typeof shortcut === 'string') {
+      const target = shortcut === 'assistant'
+        ? 'moment://assistant'
+        : ['text', 'media', 'video', 'voice'].includes(shortcut)
+          ? 'moment://compose?type=' + shortcut
+          : ''
+      if (target) {
+        AppStorage.setOrCreate('incoming', target)
+        return
+      }
+    }
     const link = widgetLinkFromWant(want.parameters as Record<string, Object> | undefined) || want.uri
     if (link && deepLink(link)) AppStorage.setOrCreate('incoming',link)
   }

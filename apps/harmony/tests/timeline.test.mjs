@@ -5,7 +5,8 @@ import {
   audioLength, audioPosition, Filter, babyAge, describeSearch, EMOJIS, gallery, groupTrips, preview, reactionLabel,
   recapLabel, resolveMedia, searchSummary, summary, templatePlace, visuals, wallTime,
   photoRatio, timeLabel, reactionTotal, canEditMoment, commentRows, summaryIcon, memoryDate, matchesRecap,
-  retainContent, previousResults, TimelineRows, writableChain, compactPane, mediaColumns, headerCompose, MemoryIndex
+  retainContent, previousResults, TimelineRows, writableChain, compactPane, mediaColumns, headerCompose, MemoryIndex,
+  groupMediaWall, mapBoundsOf, sanitizeCachedMoments
 } from '../entry/src/main/ets/timeline/TimelineModel.ts'
 
 test('feed and chain URLs use snake_case and encode the location and opaque cursor once', () => {
@@ -344,4 +345,39 @@ test('feed keeps the write action clear of cards at every width and in short tab
   assert.equal(headerCompose('feed',720,840), true)
   assert.equal(headerCompose('feed',540,900), true)
   assert.equal(headerCompose('search',360,780), false)
+})
+
+test('media wall groups photos and videos by month, excludes audio, and map bounds span multiple pins', () => {
+  const moments = [
+    {
+      id: 'm1', happenedAt: '2026-12-20T04:00:00Z', happenedTzOffset: -480,
+      media: [
+        { id: 'img1', mime: 'image/jpeg', url: 'https://a.test/1.jpg' },
+        { id: 'aud1', mime: 'audio/mp4', url: 'https://a.test/a.m4a' }
+      ]
+    },
+    {
+      id: 'm2', happenedAt: '2026-11-05T04:00:00Z', happenedTzOffset: -480,
+      media: [{ id: 'vid1', mime: 'video/mp4', url: 'https://a.test/v.mp4', duration: 12 }]
+    },
+    {
+      id: 'm3', happenedAt: '2026-12-01T04:00:00Z', happenedTzOffset: -480,
+      media: [{ id: 'img2', mime: 'image/png', url: 'https://a.test/2.png' }]
+    }
+  ]
+  const wall = groupMediaWall(moments)
+  assert.deepEqual(wall.map(g => g.key), ['2026-12', '2026-11'])
+  assert.equal(wall[0].label, '2026年12月')
+  assert.deepEqual(wall[0].items.map(i => i.media.id), ['img1', 'img2'])
+  assert.deepEqual(wall[1].items.map(i => i.media.id), ['vid1'])
+
+  assert.equal(mapBoundsOf([{ lat: 39.9, lng: 116.4 }]), undefined)
+  assert.equal(mapBoundsOf([{ lat: 39.9, lng: 116.4 }, { lat: 39.9001, lng: 116.4001 }]), undefined)
+  assert.deepEqual(mapBoundsOf([
+    { lat: 39.9, lng: 116.4 },
+    { lat: 31.2, lng: 121.5 },
+    { lat: 35.6, lng: 139.7 }
+  ]), { swLat: 31.2, swLng: 116.4, neLat: 39.9, neLng: 139.7 })
+
+  assert.equal(sanitizeCachedMoments(Array(50).fill(moments[0])).length, 40)
 })

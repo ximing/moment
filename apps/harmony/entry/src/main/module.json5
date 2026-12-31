@@ -26,12 +26,27 @@
             { "scheme": "https", "host": "moment.aimo.plus", "pathStartWith": "invites/" }
           ]
         }
+      ],
+      "metadata": [
+        { "name": "ohos.ability.shortcuts", "resource": "$profile:shortcuts_config" }
       ]
     }],
     "extensionAbilities": [{
       "name": "TodayAbility", "srcEntry": "./ets/widget/TodayAbility.ets",
       "type": "form", "exported": true,
       "metadata": [{ "name": "ohos.extension.form", "resource": "$profile:today_form" }]
+    }, {
+      "name": "QuickShareAbility", "srcEntry": "./ets/share/QuickShareAbility.ets",
+      "type": "share", "exported": true,
+      "label": "$string:quick_share_label", "icon": "$media:logo",
+      "skills": [{
+        "actions": ["ohos.want.action.sendData"],
+        "uris": [
+          { "scheme": "file", "utd": "general.image", "maxFileSupported": 9 },
+          { "scheme": "file", "utd": "general.video", "maxFileSupported": 9 },
+          { "scheme": "file", "utd": "general.plain-text", "maxFileSupported": 1 }
+        ]
+      }]
     }],
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },

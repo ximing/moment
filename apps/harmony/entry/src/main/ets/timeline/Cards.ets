@@ -92,7 +92,9 @@ struct Thumbnail {
     Stack() {
       if (preview(this.item)) {
         Image(this.failed && this.item.mime.startsWith('image/') ? this.item.url : preview(this.item))
-          .width('100%').height('100%').objectFit(ImageFit.Cover).onError(() => this.failed = true)
+          .width('100%').height('100%').objectFit(ImageFit.Cover)
+          .syncLoad(false).sourceSize({ width: 720, height: 720 })
+          .onError(() => this.failed = true)
       }
       if (this.item.mime.startsWith('video/')) {
         Stack() {
@@ -247,6 +249,7 @@ export struct MomentBody {
   }
 }
 
+@Reusable
 @Component
 export struct MomentCard {
   @Prop post: Moment
@@ -255,6 +258,13 @@ export struct MomentCard {
   @Prop filterable: boolean = false
   personAction: (person: Named) => void = () => {}
   placeAction: (label: string) => void = () => {}
+
+  aboutToReuse(params: Record<string, Object>): void {
+    if (params['post']) this.post = params['post'] as Moment
+    this.originName = typeof params['originName'] === 'string' ? params['originName'] as string : ''
+    this.chain = params['chain'] as Chain | undefined
+    this.filterable = params['filterable'] === true
+  }
 
   @Builder
   menu() {

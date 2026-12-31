@@ -406,3 +406,43 @@ test('map-picked locations replace previous places, survive EXIF, and leave draf
   assert.equal(blank.placeName, '天安门')
   assert.deepEqual(blank.coords, { lat: 39.9, lng: 116.4 })
 })
+
+test('concurrent uploadParts and uploadQueue run in parallel while preserving strict ascending order', async () => {
+  const mb = 1024 * 1024
+  let activeParts = 0
+  let maxActiveParts = 0
+  const parts = await uploadParts(
+    { partSize: 8 * mb },
+    40 * mb,
+    async ({ partNumbers }) => ({ urls: partNumbers.map(partNumber => ({ partNumber, url: String(partNumber) })) }),
+    async url => {
+      activeParts++
+      maxActiveParts = Math.max(maxActiveParts, activeParts)
+      await new Promise(r => setTimeout(r, (6 - Number(url)) * 4))
+      activeParts--
+      return 'etag-' + url
+    },
+    3
+  )
+  assert.ok(maxActiveParts >= 2 && maxActiveParts <= 3)
+  assert.deepEqual(parts.map(p => p.partNumber), [1, 2, 3, 4, 5])
+
+  let activeFiles = 0
+  let maxActiveFiles = 0
+  const items = [
+    { uri: 'a', size: 100 },
+    { uri: 'b', size: 100 },
+    { uri: 'c', size: 100 },
+    { uri: 'd', size: 100 }
+  ]
+  const ids = await uploadQueue(items, ['kept'], async (item, order, progress) => {
+    activeFiles++
+    maxActiveFiles = Math.max(maxActiveFiles, activeFiles)
+    progress(50)
+    await new Promise(r => setTimeout(r, (5 - order) * 4))
+    activeFiles--
+    return item.uri + '-' + order
+  }, () => {}, 3)
+  assert.ok(maxActiveFiles >= 2 && maxActiveFiles <= 3)
+  assert.deepEqual(ids, ['kept', 'a-1', 'b-2', 'c-3', 'd-4'])
+})

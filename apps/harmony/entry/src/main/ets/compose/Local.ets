@@ -2,7 +2,18 @@ import { util } from '@kit.ArkTS'
 import { fileIo, fileUri } from '@kit.CoreFileKit'
 import { api, context } from '../core/Core'
 import { Asset, removeAsset } from './Capture'
-import { decodeDraft, DraftFile, draftId, Snapshot } from './Draft'
+import { Chain, decodeDraft, DraftFile, draftId, Snapshot } from './Draft'
+
+export interface DraftSummary {
+  id: string
+  type: string
+  content: string
+  chainId: string
+  chainName: string
+  mediaCount: number
+  editing: boolean
+  updatedAt: number
+}
 
 // Files live under the account's private ability sandbox. The index contains
 // basenames only. Picker grants and signed network URLs never go into it.
@@ -11,10 +22,16 @@ function root(owner: string): string {
   return context().filesDir + '/compose-v1/' + owner
 }
 
-function prepare(owner: string): string {
+function slotPath(owner: string, slot: string = ''): string {
+  if (!slot) return root(owner)
+  if (!draftId(slot)) throw new Error('草稿标识无效')
+  return root(owner) + '/drafts/' + slot
+}
+
+function prepare(owner: string, slot: string = ''): string {
   try {
     if (api.userId !== owner) throw new Error('账号已切换')
-    const path = root(owner)
+    const path = slotPath(owner, slot)
     if (!fileIo.accessSync(path)) fileIo.mkdirSync(path, true)
     return path
   } catch {
@@ -26,36 +43,137 @@ function changed(): void {
   AppStorage.setOrCreate('draftRevision', (AppStorage.get<number>('draftRevision') ?? 0) + 1)
 }
 
-export function hasDraft(): boolean {
-  try {
-    return !!api.userId && fileIo.accessSync(root(api.userId) + '/draft.json')
-  } catch {
-    return false
-  }
-}
-
-export function readDraft(owner: string): Snapshot | undefined {
-  try {
-    if (api.userId !== owner || !hasDraft()) return undefined
-    return decodeDraft(fileIo.readTextSync(root(owner) + '/draft.json'), owner)
-  } catch {
-    throw new Error('无法读取本机草稿')
-  }
+export function createDraftSlot(): string {
+  return 'd-' + util.generateRandomUUID()
 }
 
 function remove(path: string): void {
   try { fileIo.unlinkSync(path) } catch {}
 }
 
-export function removeDraft(owner: string): void {
+function removeDirRecursive(dir: string): void {
+  try {
+    if (!fileIo.accessSync(dir)) return
+    for (const name of fileIo.listFileSync(dir)) {
+      const full = dir + '/' + name
+      try {
+        if (fileIo.statSync(full).isDirectory()) removeDirRecursive(full)
+        else remove(full)
+      } catch {
+        remove(full)
+      }
+    }
+    fileIo.rmdirSync(dir)
+  } catch {}
+}
+
+function readSlotSummary(owner: string, slot: string): DraftSummary | undefined {
+  try {
+    const path = slotPath(owner, slot) + '/draft.json'
+    if (!fileIo.accessSync(path)) return undefined
+    const stat = fileIo.statSync(path)
+    const data = decodeDraft(fileIo.readTextSync(path), owner)
+    const chainName = data.choices.find((c: Chain) => c.id === data.chainId)?.name || ''
+    return {
+      id: slot,
+      type: data.type,
+      content: data.content.trim(),
+      chainId: data.chainId,
+      chainName: chainName,
+      mediaCount: data.files.length + data.retained.length,
+      editing: !!data.original,
+      updatedAt: stat.mtime ? stat.mtime * 1000 : Date.now()
+    }
+  } catch {
+    return undefined
+  }
+}
+
+export function listDrafts(owner: string = api.userId): DraftSummary[] {
+  if (!owner || api.userId !== owner || !draftId(owner)) return []
+  const items: DraftSummary[] = []
+  try {
+    const legacy = readSlotSummary(owner, '')
+    if (legacy) items.push(legacy)
+    const draftsRoot = root(owner) + '/drafts'
+    if (fileIo.accessSync(draftsRoot)) {
+      for (const name of fileIo.listFileSync(draftsRoot)) {
+        if (!draftId(name)) continue
+        const summary = readSlotSummary(owner, name)
+        if (summary) items.push(summary)
+      }
+    }
+  } catch {}
+  return items.sort((a: DraftSummary, b: DraftSummary) => b.updatedAt - a.updatedAt)
+}
+
+export function draftCount(owner: string = api.userId): number {
+  if (!owner || api.userId !== owner || !draftId(owner)) return 0
+  let count = 0
+  try {
+    if (fileIo.accessSync(root(owner) + '/draft.json')) count++
+    const draftsRoot = root(owner) + '/drafts'
+    if (fileIo.accessSync(draftsRoot)) {
+      for (const name of fileIo.listFileSync(draftsRoot)) {
+        if (draftId(name) && fileIo.accessSync(draftsRoot + '/' + name + '/draft.json')) count++
+      }
+    }
+  } catch {}
+  return count
+}
+
+export function hasDraft(slot?: string): boolean {
+  try {
+    if (!api.userId) return false
+    if (slot !== undefined) return fileIo.accessSync(slotPath(api.userId, slot) + '/draft.json')
+    return draftCount(api.userId) > 0
+  } catch {
+    return false
+  }
+}
+
+export function readDraft(owner: string, slot?: string): Snapshot | undefined {
+  try {
+    if (api.userId !== owner) return undefined
+    if (slot !== undefined) {
+      const target = slotPath(owner, slot) + '/draft.json'
+      if (!fileIo.accessSync(target)) return undefined
+      return decodeDraft(fileIo.readTextSync(target), owner)
+    }
+    if (fileIo.accessSync(root(owner) + '/draft.json')) {
+      return decodeDraft(fileIo.readTextSync(root(owner) + '/draft.json'), owner)
+    }
+    const latest = listDrafts(owner)[0]
+    if (!latest) return undefined
+    return decodeDraft(fileIo.readTextSync(slotPath(owner, latest.id) + '/draft.json'), owner)
+  } catch {
+    throw new Error('无法读取本机草稿')
+  }
+}
+
+export function removeDraft(owner: string, slot?: string): void {
   try {
     if (!draftId(owner)) return
     try {
-      const dir = root(owner)
+      if (slot === undefined) {
+        removeDirRecursive(root(owner))
+        return
+      }
+      const dir = slotPath(owner, slot)
       if (!fileIo.accessSync(dir)) return
-      remove(dir + '/draft.json')
-      for (const name of fileIo.listFileSync(dir)) remove(dir + '/' + name)
-      fileIo.rmdirSync(dir)
+      if (slot === '') {
+        remove(dir + '/draft.json')
+        remove(dir + '/pending')
+        for (const name of fileIo.listFileSync(dir)) {
+          if (name === 'drafts') continue
+          remove(dir + '/' + name)
+        }
+        try {
+          if (fileIo.listFileSync(dir).length === 0) fileIo.rmdirSync(dir)
+        } catch {}
+      } else {
+        removeDirRecursive(dir)
+      }
     } finally {
       changed()
     }
@@ -64,9 +182,18 @@ export function removeDraft(owner: string): void {
   }
 }
 
-export function writeDraft(data: Snapshot, prune: boolean): void {
+function keepFilesFor(data: Snapshot): string[] {
+  const keep: string[] = ['draft.json', 'drafts']
+  for (const item of data.files) {
+    keep.push(item.name)
+    if (item.poster) keep.push(item.poster.name)
+  }
+  return keep
+}
+
+export function writeDraft(data: Snapshot, prune: boolean, slot: string = ''): void {
   try {
-    const dir = prepare(data.owner)
+    const dir = prepare(data.owner, slot)
     const raw = JSON.stringify(data)
     decodeDraft(raw, data.owner)
     const bytes = new util.TextEncoder().encodeInto(raw)
@@ -81,11 +208,7 @@ export function writeDraft(data: Snapshot, prune: boolean): void {
     if (fileIo.readTextSync(dir + '/draft.json') !== raw) throw new Error('无法核对草稿内容')
     // Prune only after publishing the new index and when no imports are in flight.
     if (prune) {
-      const keep: string[] = ['draft.json']
-      for (const item of data.files) {
-        keep.push(item.name)
-        if (item.poster) keep.push(item.poster.name)
-      }
+      const keep = keepFilesFor(data)
       for (const name of fileIo.listFileSync(dir)) {
         if (!keep.includes(name)) remove(dir + '/' + name)
       }
@@ -96,20 +219,63 @@ export function writeDraft(data: Snapshot, prune: boolean): void {
   }
 }
 
-export function descriptor(owner: string, item: Asset): DraftFile {
-  const prefix = root(owner) + '/'
-  if (!item.path.startsWith(prefix)) throw new Error('附件未能保存')
-  return { name: item.path.slice(prefix.length), kind: item.kind, size: item.size, mime: item.mime,
-    seconds: item.seconds, poster: item.poster ? descriptor(owner, item.poster) : undefined }
+let asyncChain: Promise<void> = Promise.resolve()
+const slotSeq = new Map<string, number>()
+
+// Non-blocking async draft writer used during interactive typing so UI frames
+// never stall on synchronous fsyncSync. Writes are serialized and coalesced per slot.
+export function writeDraftAsync(data: Snapshot, prune: boolean, slot: string = ''): Promise<void> {
+  const key = data.owner + ':' + slot
+  const ticket = (slotSeq.get(key) ?? 0) + 1
+  slotSeq.set(key, ticket)
+  const raw = JSON.stringify(data)
+  decodeDraft(raw, data.owner)
+  const run = asyncChain.catch(() => {}).then(async (): Promise<void> => {
+    if (slotSeq.get(key) !== ticket || api.userId !== data.owner) return
+    let file: fileIo.File | undefined = undefined
+    try {
+      const dir = prepare(data.owner, slot)
+      const bytes = new util.TextEncoder().encodeInto(raw)
+      file = await fileIo.open(dir + '/pending', fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
+      const written = await fileIo.write(file.fd, bytes.buffer)
+      if (written !== bytes.byteLength) throw new Error('写入草稿失败')
+      await fileIo.fsync(file.fd)
+      await fileIo.close(file)
+      file = undefined
+      if (slotSeq.get(key) !== ticket || api.userId !== data.owner) return
+      await fileIo.rename(dir + '/pending', dir + '/draft.json')
+      if (prune) {
+        const keep = keepFilesFor(data)
+        const files = await fileIo.listFile(dir)
+        for (const name of files) {
+          if (!keep.includes(name)) await fileIo.unlink(dir + '/' + name).catch(() => {})
+        }
+      }
+      changed()
+    } catch {
+      throw new Error('未能保存草稿，请检查存储空间')
+    } finally {
+      if (file) await fileIo.close(file).catch(() => {})
+    }
+  })
+  asyncChain = run.catch(() => {})
+  return run
 }
 
-export function reopen(owner: string, item: DraftFile): Asset | undefined {
+export function descriptor(owner: string, item: Asset, slot: string = ''): DraftFile {
+  const prefix = slotPath(owner, slot) + '/'
+  if (!item.path.startsWith(prefix)) throw new Error('附件未能保存')
+  return { name: item.path.slice(prefix.length), kind: item.kind, size: item.size, mime: item.mime,
+    seconds: item.seconds, poster: item.poster ? descriptor(owner, item.poster, slot) : undefined }
+}
+
+export function reopen(owner: string, item: DraftFile, slot: string = ''): Asset | undefined {
   if (api.userId !== owner) return undefined
-  const path = root(owner) + '/' + item.name
+  const path = slotPath(owner, slot) + '/' + item.name
   try {
     if (fileIo.statSync(path).size !== item.size) return undefined
     return { kind: item.kind, size: item.size, mime: item.mime, path: path, uri: fileUri.getUriFromPath(path),
-      seconds: item.seconds, stored: true, poster: item.poster ? reopen(owner, item.poster) : undefined }
+      seconds: item.seconds, stored: true, poster: item.poster ? reopen(owner, item.poster, slot) : undefined }
   } catch {
     return undefined
   }
@@ -117,22 +283,22 @@ export function reopen(owner: string, item: DraftFile): Asset | undefined {
 
 // A failed multi-image import has not replaced the user's current draft.
 // Discard only the new files staged by this import, never the existing index.
-export function discardStaged(owner: string, item?: Asset): void {
+export function discardStaged(owner: string, item?: Asset, slot: string = ''): void {
   if (owner !== api.userId || !item?.stored) return
-  const prefix = root(owner) + '/'
+  const prefix = slotPath(owner, slot) + '/'
   if (!item.path.startsWith(prefix) || !/^moment-[a-f0-9-]{36}\.(jpg|m4a|mp4|mov|webm)$/i.test(item.path.slice(prefix.length))) return
   remove(item.path)
-  if (item.poster) discardStaged(owner, item.poster)
+  if (item.poster) discardStaged(owner, item.poster, slot)
 }
 
 // Encoded JPEGs and recordings are already ours. Move them, and make exactly
 // one native copy of a borrowed video while the picker has granted read access.
-export async function persistAsset(owner: string, epoch: number, item: Asset): Promise<Asset> {
+export async function persistAsset(owner: string, epoch: number, item: Asset, slot: string = ''): Promise<Asset> {
   let path = ''
   let source: fileIo.File | undefined
   try {
     if (epoch !== api.epoch) throw new Error('账号已切换')
-    const dir = prepare(owner)
+    const dir = prepare(owner, slot)
     if (item.kind === 'video') {
       const ext = item.mime === 'video/webm' ? 'webm' : item.mime === 'video/quicktime' ? 'mov' : 'mp4'
       path = dir + '/moment-' + util.generateRandomUUID() + '.' + ext
@@ -145,7 +311,7 @@ export async function persistAsset(owner: string, epoch: number, item: Asset): P
       fileIo.renameSync(item.path, path)
     }
     if (epoch !== api.epoch) throw new Error('账号已切换')
-    if (item.poster) item.poster = await persistAsset(owner, epoch, item.poster)
+    if (item.poster) item.poster = await persistAsset(owner, epoch, item.poster, slot)
     item.path = path
     item.uri = fileUri.getUriFromPath(path)
     item.stored = true

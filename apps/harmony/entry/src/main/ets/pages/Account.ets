@@ -11,7 +11,7 @@ import { Profile } from '../core/Session'
 import { pickImage } from '../compose/Upload'
 import { cards } from '../widget/Widget'
 import { push, PushSetting } from '../push/Push'
-import { hasDraft, openDraft } from '../compose/Bridge'
+import { draftCount, hasDraft } from '../compose/Bridge'
 
 const modes: string[] = ['跟随系统','浅色','深色']
 const themeChoices: ConfigurationConstant.ColorMode[] = [
@@ -291,8 +291,8 @@ export struct Account {
   @Prop page: string = 'me'
   @State previews: boolean = cards.preview()
   @StorageProp('draftRevision') @Watch('syncDraft') draftRevision: number = 0
-  @State draftAvailable: boolean = hasDraft()
-  private syncDraft(): void { this.draftAvailable = hasDraft() }
+  @State draftTotal: number = draftCount()
+  private syncDraft(): void { this.draftTotal = draftCount() }
 
   private async togglePreview(): Promise<void> {
     if (this.previews && !await confirmAction('在桌面隐藏卡片内容？',
@@ -428,9 +428,9 @@ export struct Account {
             }.width('100%').padding(16).borderRadius(16).backgroundColor(C.surface)
               .accessibilityGroup(true).accessibilityText('编辑资料，' + this.user.nickname)
               .onClick(() => Nav.open('profile'))
-            if (this.draftAvailable) {
+            if (this.draftTotal > 0) {
               Column() {
-                this.setting($r('sys.symbol.notepad'),'本机草稿','继续编辑',() => openDraft())
+                this.setting($r('sys.symbol.notepad'),'草稿箱',this.draftTotal + ' 份草稿',() => Nav.open('drafts'))
               }.width('100%').borderRadius(16).backgroundColor(C.surface)
             }
             Column() {

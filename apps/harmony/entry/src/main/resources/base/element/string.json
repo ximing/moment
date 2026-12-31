@@ -3,6 +3,11 @@
     { "name": "card_name", "value": "时刻 · 今天" },
     { "name": "card_description", "value": "翻看那年今日，打开最近的家庭时刻，或记下新鲜事。" },
     { "name": "voice", "value": "录制语音时刻" },
-    { "name": "place", "value": "为正在记录的时刻添加当前位置" }
+    { "name": "place", "value": "为正在记录的时刻添加当前位置" },
+    { "name": "quick_share_label", "value": "时刻速记" },
+    { "name": "shortcut_media", "value": "发照片/视频" },
+    { "name": "shortcut_text", "value": "记文字" },
+    { "name": "shortcut_voice", "value": "录语音" },
+    { "name": "shortcut_assistant", "value": "问问时刻" }
   ]
 }

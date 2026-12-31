@@ -6,11 +6,16 @@ import { Side } from './Side'
 import { FeedPage, SearchPage, ChainPage, MomentPage, MemoriesPage, RecapPage } from '../timeline/Timeline'
 import { ChainsPage, NewChainPage, InvitePage, SettingsPage } from '../chains/Chains'
 import { ComposePage } from '../compose/Compose'
+import { DraftsPage } from '../compose/Drafts'
+import { DROP_TYPES, extractDropItems } from '../compose/Drop'
+import { outbox, OutboxBanner } from '../compose/Outbox'
+import { clearFeedCache } from '../timeline/FeedCache'
 import { Assistant } from './Assistant'
 import { push } from '../push/Push'
 import { cards } from '../widget/Widget'
 import { Chain } from '../chains/ChainModel'
-import { deliverCompose, dismissCompose, endEditing, hasDraft, isDirectSharePending, openDraft } from '../compose/Bridge'
+import { deliverCompose, dismissCompose, draftCount, endEditing, hasDraft, isDirectSharePending, openComposeMode,
+  openDraft, receiveDroppedItems } from '../compose/Bridge'
 
 const labels: string[] = ['时刻流','我的链','通知','我']
 const icons: Resource[] = [
@@ -37,9 +42,12 @@ struct Index {
   @State loginBusy: boolean = false
   @StorageProp('composeIncoming') @Watch('receiveCompose') composeRequest: number = 0
   @StorageProp('draftRevision') @Watch('checkDraft') draftRevision: number = 0
+  @StorageProp('outboxBanner') @Watch('syncOutbox') outboxRaw: string = ''
   @StorageProp('revision') @Watch('refreshCards') revision: number = 0
-  @State draftAvailable: boolean = false
+  @State draftTotal: number = 0
   @State pendingCompose: boolean = false
+  @State outboxItem: OutboxBanner | undefined = undefined
+  @State dragActive: boolean = false
   @StorageProp('removedChain') @Watch('refreshCards') removedChain: string = ''
   @StorageProp('chainList') @Watch('refreshCards') syncedChains: Chain[] = []
   private cardTimer: number = -1
@@ -80,10 +88,17 @@ struct Index {
   private start(): void {
     this.failure = ''
     try {
-      api.beforeClear = endEditing
+      api.beforeClear = (owner: string, explicit: boolean) => {
+        endEditing(owner, explicit)
+        if (explicit) {
+          outbox.clear(owner)
+          clearFeedCache(owner)
+        }
+      }
       if (!api.userId) api.restore()
       this.ready = true
       this.checkDraft()
+      this.syncOutbox()
       this.receiveCompose()
       this.poll()
       this.receive()
@@ -100,7 +115,19 @@ struct Index {
   }
 
   private checkDraft(): void {
-    this.draftAvailable = hasDraft()
+    this.draftTotal = draftCount()
+  }
+
+  private syncOutbox(): void {
+    if (!this.outboxRaw) {
+      this.outboxItem = undefined
+      return
+    }
+    try {
+      this.outboxItem = JSON.parse(this.outboxRaw) as OutboxBanner
+    } catch {
+      this.outboxItem = undefined
+    }
   }
 
   private refreshCards(): void {
@@ -117,7 +144,7 @@ struct Index {
     // Directly open Compose on system share. If a confirmation dialog may be
     // shown (existing draft or open editor), wait briefly for the share sheet
     // to finish dismissing so the dialog is not clipped.
-    const needsDialog = hasDraft() || this.stack.some((p: Page) => p.page === 'compose')
+    const needsDialog = this.stack.some((p: Page) => p.page === 'compose')
     if (!needsDialog) {
       this.acceptCompose()
     } else if (this.foreground) {
@@ -177,12 +204,17 @@ struct Index {
   private receive(): void {
     if (!this.loggedIn || !this.incoming) return
     const p = deepLink(this.incoming)
-    if (p?.page === 'feed' || p?.page === 'compose') {
-      if (Nav.guard && p.page === 'feed') {
+    if (p?.page === 'feed' || p?.page === 'compose' || p?.page === 'assistant' || p?.page === 'drafts') {
+      if (Nav.guard && (p.page === 'feed' || p.page === 'drafts')) {
         this.pendingLink = true
         return
       }
       if (p.page === 'feed') Nav.home()
+      else if (p.page === 'assistant') Nav.open('assistant')
+      else if (p.page === 'drafts') {
+        if (p.id) openDraft(p.id)
+        else Nav.open('drafts')
+      } else if (p.extra && ['text', 'media', 'video', 'voice'].includes(p.extra)) openComposeMode(p.extra)
       else Nav.open('compose')
     } else if (p && !Nav.follow(p)) {
       this.pendingLink = true
@@ -239,12 +271,47 @@ struct Index {
             .onClick(() => { checkUpdate(true) })
         }.width('100%').padding({left: 16,right: 10,top: 6,bottom: 6}).backgroundColor(C.date)
       }
-      if (p.page === 'feed' && this.draftAvailable && this.stack.length === 1 && !this.keyboard) {
+      if (this.outboxItem && p.key === this.stack[this.stack.length-1].key && p.page !== 'compose') {
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            if (this.outboxItem.state === 'failed') {
+              Text('发布失败：' + (this.outboxItem.error || '请重试')).fontSize(13).fontColor(C.danger)
+                .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Button('重试').height(36).fontSize(13).fontColor(C.accent).backgroundColor(C.surface)
+                .onClick(() => { if (this.outboxItem) outbox.retry(this.outboxItem.id) })
+              Button('编辑').height(36).fontSize(13).fontColor(C.ink).backgroundColor(C.surface)
+                .onClick(() => {
+                  if (!this.outboxItem) return
+                  const slot = outbox.discard(this.outboxItem.id, false)
+                  openDraft(slot)
+                })
+              Button('放弃').height(36).fontSize(13).fontColor(C.muted).backgroundColor(Color.Transparent)
+                .onClick(() => { if (this.outboxItem) outbox.discard(this.outboxItem.id, true) })
+            } else {
+              Text((this.outboxItem.state === 'publishing' ? '正在提交到「' : '正在发布到「') +
+                this.outboxItem.chainName + '」' +
+                (this.outboxItem.state === 'uploading' ? ' ' + this.outboxItem.percent + '%' : '…') +
+                (this.outboxItem.queued > 1 ? '（共 ' + this.outboxItem.queued + ' 条）' : ''))
+                .fontSize(13).fontColor(C.ink).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }.width('100%')
+          if (this.outboxItem.state !== 'failed') {
+            Progress({ type: ProgressType.Linear, value: this.outboxItem.percent, total: 100 })
+              .width('100%').color(C.action).backgroundColor(C.line)
+          }
+        }.width('100%').padding({ left: 16, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.outboxItem.state === 'failed' ? C.dangerSoft : C.date)
+      }
+      if (p.page === 'feed' && this.draftTotal > 0 && this.stack.length === 1 && !this.keyboard) {
         Row({space: 8}) {
-          Text('本机有一份未发布的草稿').fontSize(14).fontColor(C.ink).layoutWeight(1)
-          Text('继续编辑').fontColor(C.accent).fontSize(14).height(44)
+          Text(this.draftTotal > 1 ? '本机有 ' + this.draftTotal + ' 份未发布的草稿' : '本机有一份未发布的草稿')
+            .fontSize(14).fontColor(C.ink).layoutWeight(1)
+          Text(this.draftTotal > 1 ? '草稿箱' : '继续编辑').fontColor(C.accent).fontSize(14).height(44)
         }.padding({ left: 16, right: 16 }).width('100%').backgroundColor(C.date)
-          .onClick(() => openDraft())
+          .onClick(() => {
+            if (this.draftTotal > 1) Nav.open('drafts')
+            else openDraft()
+          })
       }
       Column() {
         if (p.page === 'feed') {
@@ -271,6 +338,8 @@ struct Index {
           InvitePage({routeId: p.id})
         } else if (p.page === 'compose') {
           ComposePage({routeId: p.id,extra: p.extra})
+        } else if (p.page === 'drafts') {
+          DraftsPage()
         } else {
           Account({page: p.page})
         }
@@ -369,6 +438,14 @@ struct Index {
         Login({registering: $registering, busy: $loginBusy, layout: this.layout})
       } else {
         this.workspace()
+        if (this.dragActive) {
+          Column({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.picture')).fontSize(34).fontColor([C.accent])
+            Text('松开导入照片或视频到新时刻').fontSize(16).fontWeight(FontWeight.Medium).fontColor(C.ink)
+          }.padding({ left: 24, right: 24, top: 18, bottom: 18 })
+            .backgroundColor(C.surface).border({ width: 2, color: C.action, radius: 18 })
+            .hitTestBehavior(HitTestMode.None)
+        }
         if (this.assistantVisit > 0) {
           Stack({alignContent: Alignment.BottomEnd}) {
             Column().width('100%').height('100%').backgroundColor('#52000000')
@@ -382,6 +459,17 @@ struct Index {
         }
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
+      .allowDrop(DROP_TYPES)
+      .onDragEnter(() => { if (this.loggedIn) this.dragActive = true })
+      .onDragLeave(() => { this.dragActive = false })
+      .onDrop((event: DragEvent) => {
+        this.dragActive = false
+        if (!this.loggedIn) return
+        const dropped = extractDropItems(event)
+        if (!dropped.length) return
+        event.setResult(DragResult.DRAG_SUCCESSFUL)
+        receiveDroppedItems(dropped)
+      })
       .onAreaChange((_old: Area,area: Area) => {
         this.heightVp = Number(area.height)
         this.widthVp = Number(area.width)

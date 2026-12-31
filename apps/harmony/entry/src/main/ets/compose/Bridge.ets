@@ -3,10 +3,10 @@ import { uniformTypeDescriptor } from '@kit.ArkData'
 import { systemShare } from '@kit.ShareKit'
 import { api, confirmAction, errorText, Nav, toast } from '../core/Core'
 import { Page } from '../core/Model'
-import { decodeDraft, describeImport, exportDraft, ImportItem, importSelection, ImportSelection, shareKindFromPath, Snapshot } from './Draft'
-import { hasDraft, readDraft, removeDraft } from './Local'
+import { decodeDraft, exportDraft, ImportItem, importSelection, ImportSelection, shareKindFromPath, Snapshot } from './Draft'
+import { createDraftSlot, draftCount, hasDraft, listDrafts, readDraft, removeDraft } from './Local'
 
-export { hasDraft }
+export { draftCount, hasDraft, listDrafts }
 
 const KEY = 'moment.editor.v1'
 interface PreparedShare { selection?: ImportSelection; error?: Error }
@@ -16,7 +16,14 @@ interface Incoming {
   owner: string
   prepared?: Promise<PreparedShare>
 }
-export interface Launch { owner: string; resume?: Snapshot; share?: ImportSelection; remote?: boolean }
+export interface Launch {
+  owner: string
+  resume?: Snapshot
+  share?: ImportSelection
+  remote?: boolean
+  draftSlot?: string
+  initialType?: string
+}
 
 let pending: Incoming | undefined = undefined
 let launch: Launch | undefined = undefined
@@ -25,6 +32,7 @@ let version = 0
 
 export class ComposeLifecycle {
   static flush?: () => boolean
+  static activeSlot?: () => string
   static receiveShare?: (selection: ImportSelection) => Promise<boolean>
 }
 
@@ -146,6 +154,25 @@ export function receiveCompose(want: Want, continuing: boolean = false, systemSh
   return true
 }
 
+export function receiveDroppedItems(items: ImportItem[]): boolean {
+  if (!items.length) return false
+  const prepared: Promise<PreparedShare> = new Promise<PreparedShare>((resolve) => {
+    try {
+      resolve({ selection: importSelection(items) })
+    } catch (e) {
+      resolve({ error: e instanceof Error ? e : new Error('不支持拖拽的文件格式') })
+    }
+  })
+  pending = {
+    want: {},
+    continuation: false,
+    owner: api.userId,
+    prepared: prepared
+  }
+  AppStorage.setOrCreate('composeIncoming', ++version)
+  return true
+}
+
 export function dismissCompose(): void {
   pending = undefined
   AppStorage.setOrCreate('composeIncoming', 0)
@@ -179,20 +206,31 @@ function open(entry: Launch): void {
   Nav.open('compose', data?.chainId || '', data?.original?.id || '')
 }
 
-export function openDraft(): void {
+export function openDraft(slot?: string): void {
   if (!api.userId) return
   if (Nav.stack.some((p: Page) => p.page === 'compose')) {
     Nav.open('compose')
     return
   }
   try {
-    const data = readDraft(api.userId)
-    if (data) open({ owner: api.userId, resume: data })
+    const targetSlot = slot !== undefined ? slot : (listDrafts(api.userId)[0]?.id ?? '')
+    const data = readDraft(api.userId, targetSlot)
+    if (data) open({ owner: api.userId, resume: data, draftSlot: targetSlot })
     else toast('没有待编辑的草稿')
   } catch {
     // Compose offers explicit discard for a damaged index.
     Nav.open('compose')
   }
+}
+
+export function openComposeMode(mode: string): void {
+  if (!api.userId) return
+  if (Nav.stack.some((p: Page) => p.page === 'compose')) {
+    Nav.open('compose')
+    return
+  }
+  const kind = ['text', 'media', 'video', 'voice'].includes(mode) ? mode : 'text'
+  open({ owner: api.userId, initialType: kind, draftSlot: hasDraft() ? createDraftSlot() : '' })
 }
 
 export async function deliverCompose(): Promise<boolean> {
@@ -238,20 +276,11 @@ export async function deliverCompose(): Promise<boolean> {
     }
 
     if (Nav.guard) return false
-    if (!hasDraft()) {
-      dismissCompose()
-      open(entry)
-      return true
-    }
-    const summary = describeImport(share)
-    const confirmed = await confirmAction(
-      '替换本机草稿并导入？',
-      '当前账号有一份未发布的草稿，导入' + summary + '将替换该草稿。确认发布前不会发送给链成员。',
-      '替换并导入'
-    )
-    if (incoming !== pending || epoch !== api.epoch || Nav.guard) return false
     dismissCompose()
-    if (confirmed) open(entry)
+    // Multi-draft storage lets every incoming share open straight into its own
+    // new draft slot without overwriting existing saved drafts.
+    entry.draftSlot = hasDraft() ? createDraftSlot() : ''
+    open(entry)
     return true
   } catch (e) {
     if (incoming !== pending || epoch !== api.epoch) return false
@@ -270,7 +299,8 @@ export function exportCompose(wantParam: Record<string, Object>): boolean {
       toast('请先完成录音或上传并保存草稿，再接续编辑')
       return false
     }
-    const data = readDraft(api.userId)
+    const slot = ComposeLifecycle.activeSlot?.()
+    const data = readDraft(api.userId, slot)
     if (!data) throw new Error('本机草稿不可用')
     const raw = exportDraft(JSON.stringify(data), api.userId)
     if (raw.length > 60000) {

@@ -1,0 +1,64 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "shortcut_media",
+      "label": "$string:shortcut_media",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.moment",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "momentShortcut": "media"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_text",
+      "label": "$string:shortcut_text",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.moment",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "momentShortcut": "text"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_voice",
+      "label": "$string:shortcut_voice",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.moment",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "momentShortcut": "voice"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "shortcut_assistant",
+      "label": "$string:shortcut_assistant",
+      "icon": "$media:logo",
+      "wants": [
+        {
+          "bundleName": "plus.aimo.moment",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "momentShortcut": "assistant"
+          }
+        }
+      ]
+    }
+  ]
+}

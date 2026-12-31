@@ -1,12 +1,14 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { api, C, confirmAction, errorText, Header, Nav, toast } from '../core/Core'
 import { Page } from '../core/Model'
-import { RequestError } from '../core/Session'
 import { PosterUpload, Slots, uploadQueue } from './Multipart'
 import { Attachments } from './Attachments'
 import { Asset, locate, photo, pickMapPlace, supportsMapPicker, video } from './Capture'
-import { ComposeLifecycle, takeLaunch } from './Bridge'
-import { descriptor, discardStaged, hasDraft, persistAsset, readDraft, removeDraft, reopen, writeDraft } from './Local'
+import { ComposeLifecycle, receiveDroppedItems, takeLaunch } from './Bridge'
+import { DROP_TYPES, extractDropItems } from './Drop'
+import { createDraftSlot, descriptor, discardStaged, hasDraft, listDrafts, persistAsset, readDraft, removeDraft,
+  reopen, writeDraft, writeDraftAsync } from './Local'
+import { outbox } from './Outbox'
 import { asLocal, Chain, ChainDetail, ChainDraft, Coords, describeImport, Draft, ImportMedia, Manifest, MediaRow,
   Member, Original, chainChoices, ExifInfo, firstExif, ImportSelection, matchesPerson, Payload, Person, Snapshot,
   Tag } from './Draft'
@@ -63,6 +65,7 @@ export struct ComposePage {
   private guard: (retaining?: boolean) => boolean = (retaining?: boolean) => this.intercept(retaining)
 
   @State private editing: string = ''
+  @State private draftSlot: string = ''
   @State private dirty: boolean = false
   @State private draftHint: string = ''
   @State private missing: number = 0
@@ -72,6 +75,7 @@ export struct ComposePage {
   private saveTimer: number = -1
   private prepareExport: () => boolean = () => !this.busy && !this.recording && !this.prompting &&
     this.dirty && this.flush(true)
+  private currentSlot: () => string = () => this.draftSlot
   private receiveLiveShare: (selection: ImportSelection) => Promise<boolean> = (selection: ImportSelection) =>
     this.handleLiveShare(selection)
 
@@ -79,9 +83,10 @@ export struct ComposePage {
     this.alive = true
     this.session = api.epoch
     this.owner = api.userId
-    this.editing = this.extra
+    this.editing = this.extra === '__new__' ? '' : this.extra
     Nav.guard = this.guard
     ComposeLifecycle.flush = this.prepareExport
+    ComposeLifecycle.activeSlot = this.currentSlot
     ComposeLifecycle.receiveShare = this.receiveLiveShare
     this.start()
   }
@@ -92,6 +97,7 @@ export struct ComposePage {
     clearTimeout(this.saveTimer)
     if (Nav.guard === this.guard) Nav.guard = undefined
     if (ComposeLifecycle.flush === this.prepareExport) ComposeLifecycle.flush = undefined
+    if (ComposeLifecycle.activeSlot === this.currentSlot) ComposeLifecycle.activeSlot = undefined
     if (ComposeLifecycle.receiveShare === this.receiveLiveShare) ComposeLifecycle.receiveShare = undefined
   }
 
@@ -109,17 +115,37 @@ export struct ComposePage {
     this.dirty = true
     this.draftHint = '正在保存草稿…'
     clearTimeout(this.saveTimer)
-    this.saveTimer = setTimeout(() => { this.flush(false) }, 250)
+    this.saveTimer = setTimeout(() => { this.flushAsync(false) }, 250)
+  }
+
+  private buildSnapshot(): Snapshot {
+    this.draft.chain = this.selection
+    const files = this.photos.map((p: Asset) => descriptor(this.owner, p, this.draftSlot))
+    if (this.recordingOrVideo) files.push(descriptor(this.owner, this.recordingOrVideo, this.draftSlot))
+    return this.draft.snapshot(this.owner, this.choices, this.manifest, files, this.missing, this.tags)
+  }
+
+  private flushAsync(prune: boolean): void {
+    clearTimeout(this.saveTimer)
+    if (!this.active() || !this.dirty) return
+    try {
+      const snap = this.buildSnapshot()
+      const slot = this.draftSlot
+      writeDraftAsync(snap, prune, slot).then(() => {
+        if (this.active() && this.draftSlot === slot && this.dirty) this.draftHint = '草稿已保存在本机'
+      }).catch(() => {
+        if (this.active() && this.draftSlot === slot) this.draftHint = '本机保存失败，请检查存储空间后重试'
+      })
+    } catch {
+      this.draftHint = '本机保存失败，请检查存储空间后重试'
+    }
   }
 
   private flush(prune: boolean): boolean {
     clearTimeout(this.saveTimer)
     if (!this.active() || !this.dirty) return false
     try {
-      this.draft.chain = this.selection
-      const files = this.photos.map((p: Asset) => descriptor(this.owner, p))
-      if (this.recordingOrVideo) files.push(descriptor(this.owner, this.recordingOrVideo))
-      writeDraft(this.draft.snapshot(this.owner, this.choices, this.manifest, files, this.missing, this.tags), prune)
+      writeDraft(this.buildSnapshot(), prune, this.draftSlot)
       this.draftHint = '草稿已保存在本机'
       return true
     } catch {
@@ -129,7 +155,7 @@ export struct ComposePage {
   }
 
   private discard(): void {
-    removeDraft(this.owner)
+    removeDraft(this.owner, this.draftSlot)
     this.dirty = false
     clearTimeout(this.saveTimer)
   }
@@ -187,6 +213,7 @@ export struct ComposePage {
 
   private async start(): Promise<void> {
     const entry = takeLaunch()
+    if (entry?.draftSlot !== undefined) this.draftSlot = entry.draftSlot
     if (entry?.resume) {
       this.restore(entry.resume, !!entry.remote)
       return
@@ -195,13 +222,33 @@ export struct ComposePage {
       await this.importShare(entry.share)
       return
     }
-    if (hasDraft()) {
+    if (entry?.initialType) {
+      this.draft.type = entry.initialType
+      this.load()
+      return
+    }
+    if (this.extra === '__new__') {
+      this.draftSlot = hasDraft() ? createDraftSlot() : ''
+      this.load()
+      return
+    }
+    if (!this.editing && hasDraft()) {
+      const drafts = listDrafts(this.owner)
+      const latest = drafts[0]
       let data: Snapshot | undefined = undefined
-      try { data = readDraft(this.owner) } catch {}
-      if (data) {
-        const answer = await this.choose('有一份未完成的草稿', '继续上次编辑，或放弃草稿后开始本次编辑。', '恢复草稿', '另写一条')
+      if (latest) {
+        try { data = readDraft(this.owner, latest.id) } catch {}
+      }
+      if (data && latest) {
+        const answer = await this.choose(
+          drafts.length > 1 ? '草稿箱有 ' + drafts.length + ' 份草稿' : '有一份未完成的草稿',
+          '继续上次编辑，或新建一条时刻（已有草稿会保留在草稿箱中）。',
+          '恢复最近草稿',
+          '新建一条'
+        )
         if (!this.active()) return
         if (answer === 1) {
+          this.draftSlot = latest.id
           this.restore(data, false)
           return
         }
@@ -209,13 +256,17 @@ export struct ComposePage {
           Nav.back()
           return
         }
-      } else {
-        toast('草稿已损坏，无法直接恢复')
+        this.draftSlot = createDraftSlot()
+        this.load()
+        return
       }
+      toast('草稿已损坏，无法直接恢复')
       if (!await this.confirmDiscard()) {
         if (this.active()) Nav.back()
         return
       }
+    } else if (this.editing && hasDraft()) {
+      this.draftSlot = createDraftSlot()
     }
     this.load()
   }
@@ -231,7 +282,7 @@ export struct ComposePage {
     this.tags = data.tags
     this.missing = data.missing
     for (const file of data.files) {
-      const asset = reopen(this.owner, file)
+      const asset = reopen(this.owner, file, this.draftSlot)
       if (!asset) this.missing++
       else if (asset.kind === 'image' || this.draft.type === 'media') this.photos = this.photos.concat(asset)
       else this.recordingOrVideo = asset
@@ -298,7 +349,7 @@ export struct ComposePage {
       const extraTrimmed = selection.trimmed + Math.max(0, items.length - batch.length)
       for (let i = 0; i < batch.length; i++) {
         if (!this.active()) {
-          staged.forEach((asset: Asset) => discardStaged(this.owner, asset))
+          staged.forEach((asset: Asset) => discardStaged(this.owner, asset, this.draftSlot))
           return
         }
         const entry = batch[i]
@@ -309,10 +360,10 @@ export struct ComposePage {
         try {
           const info: ExifInfo = {}
           const source = entry.kind === 'video' ? await video(entry.uri) : await photo(entry.uri, true, info)
-          const persisted = await persistAsset(this.owner, this.session, source)
+          const persisted = await persistAsset(this.owner, this.session, source, this.draftSlot)
           if (!this.active()) {
-            discardStaged(this.owner, persisted)
-            staged.forEach((asset: Asset) => discardStaged(this.owner, asset))
+            discardStaged(this.owner, persisted, this.draftSlot)
+            staged.forEach((asset: Asset) => discardStaged(this.owner, asset, this.draftSlot))
             return
           }
           staged.push(persisted)
@@ -323,7 +374,7 @@ export struct ComposePage {
         }
       }
       if (!this.active()) {
-        staged.forEach((asset: Asset) => discardStaged(this.owner, asset))
+        staged.forEach((asset: Asset) => discardStaged(this.owner, asset, this.draftSlot))
         return
       }
       if (batch.length > 0 && staged.length === 0) {
@@ -410,7 +461,7 @@ export struct ComposePage {
       if (!this.active()) return
       this.busy = ''
       this.importHint = ''
-      staged.forEach((item: Asset) => discardStaged(this.owner, item))
+      staged.forEach((item: Asset) => discardStaged(this.owner, item, this.draftSlot))
       toast(errorText(e as Error))
       if (!append) Nav.back()
     }
@@ -720,7 +771,7 @@ export struct ComposePage {
       if (!this.alive || api.epoch !== this.session) return
       this.progress = slots
       this.busy = '上传 ' + percent + '%'
-    })
+    }, 3)
     const poster = this.recordingOrVideo?.poster
     if (poster && this.alive && api.epoch === this.session) {
       try {
@@ -748,6 +799,29 @@ export struct ComposePage {
       return
     }
     if (this.dirty) this.flush(true)
+    if (!this.editing) {
+      try {
+        this.draft.chain = this.selection
+        const count = this.photos.length
+        const body = this.draft.body(this.manifest, count, !!this.recordingOrVideo)
+        const queue: Asset[] = []
+        if (this.recordingOrVideo) queue.push(this.recordingOrVideo)
+        queue.push(...this.photos)
+        // Ensure draft exists on disk before handing ownership to background outbox
+        // so failed publishes can be retried or reopened in Compose.
+        if (!this.dirty) this.dirty = true
+        this.flush(true)
+        const chainName = this.choices.find((c: Chain) => c.id === this.draft.chainId)?.name || '时光链'
+        outbox.enqueue(this.owner, this.session, this.draft.chainId, chainName, body, queue,
+          this.recordingOrVideo?.poster, this.draftSlot)
+        this.finished = true
+        this.dirty = false
+        Nav.back()
+      } catch (e) {
+        if (this.alive && this.session === api.epoch) toast(errorText(e as Error))
+      }
+      return
+    }
     this.busy = '准备中…'
     try {
       this.draft.chain = this.selection
@@ -755,22 +829,14 @@ export struct ComposePage {
       const body = this.draft.body(this.manifest, count, !!this.recordingOrVideo)
       await this.sendFiles(body)
       if (!this.alive || api.epoch !== this.session) return
-      this.busy = this.editing ? '保存中…' : '发布中…'
-      if (this.editing) await api.patch<Original>('/api/moments/' + this.editing, body)
-      else {
-        try {
-          await api.post<Original>('/api/chains/' + this.draft.chainId + '/moments', body)
-        } catch (e) {
-          this.poster.rejected(e instanceof RequestError ? e.status : 0, (e as Error).message)
-          throw e as Error
-        }
-      }
+      this.busy = '保存中…'
+      await api.patch<Original>('/api/moments/' + this.editing, body)
       if (!this.active()) return
       this.finished = true
       this.dirty = false
       try {
         this.discard()
-        toast(this.editing ? '已保存' : '已发布')
+        toast('已保存')
       } catch {
         toast('已提交，本机临时文件未能完全清除')
       }
@@ -885,7 +951,7 @@ export struct ComposePage {
         .borderRadius(12).margin({ bottom: 12 })
       }
       if (this.editing || this.draft.type !== 'text') {
-        Attachments({ editing: !!this.editing, type: this.draft.type, kept: this.draft.retained,
+        Attachments({ editing: !!this.editing, type: this.draft.type, draftSlot: this.draftSlot, kept: this.draft.retained,
           photos: $photos, recordingOrVideo: $recordingOrVideo, recording: $recording, processing: $busy,
           progress: this.progress,
           onChange: (items: ExifInfo[], added: number) => { this.mediaChanged(items, added) },
@@ -1137,5 +1203,12 @@ export struct ComposePage {
         this.compose()
       }
     }.width('100%').height('100%').backgroundColor(C.bg)
+      .allowDrop(DROP_TYPES)
+      .onDrop((event: DragEvent) => {
+        const dropped = extractDropItems(event)
+        if (!dropped.length) return
+        event.setResult(DragResult.DRAG_SUCCESSFUL)
+        receiveDroppedItems(dropped)
+      })
   }
 }

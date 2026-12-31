@@ -29,11 +29,20 @@ const shares=ability.skills.find(skill=>skill.actions.includes('ohos.want.action
 assert.deepEqual(Object.fromEntries(shares.uris.map(u=>[u.utd,u.maxFileSupported])), {
   'general.image':9, 'general.video':9, 'general.plain-text':1
 })
+assert.ok((ability.metadata || []).some(m=>m.name==='ohos.ability.shortcuts'))
+const shortcuts = JSON.parse(extract('resources/base/profile/shortcuts_config.json').toString()).shortcuts
+assert.ok(Array.isArray(shortcuts) && shortcuts.length >= 4)
 assert.ok(entry.extensionAbilities.some(a=>a.name==='TodayAbility' && a.type==='form'))
+const quickShare = entry.extensionAbilities.find(a=>a.name==='QuickShareAbility' && a.type==='share')
+assert.ok(quickShare)
+const quickShareSkill = quickShare.skills.find(skill=>skill.actions.includes('ohos.want.action.sendData'))
+assert.deepEqual(Object.fromEntries(quickShareSkill.uris.map(u=>[u.utd,u.maxFileSupported])), {
+  'general.image':9, 'general.video':9, 'general.plain-text':1
+})
 const form = JSON.parse(extract('resources/base/profile/today_form.json').toString()).forms[0]
 assert.equal(form.name,'MomentToday')
 assert.deepEqual(form.supportDimensions,['2*2','2*4'])
-assert.deepEqual(JSON.parse(extract('resources/base/profile/main_pages.json').toString()).src,['pages/Index'])
+assert.deepEqual(JSON.parse(extract('resources/base/profile/main_pages.json').toString()).src,['pages/Index','pages/QuickShare'])
 const code = extract('ets/modules.abc')
 assert.ok(code.length > 10000)
 assert.ok(!code.includes('DemoVault'))

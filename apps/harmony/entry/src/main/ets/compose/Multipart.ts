@@ -7,9 +7,33 @@ export interface PartRequest { partNumbers: number[] }
 type SignBatch = (request: PartRequest) => Promise<PartBatch>
 type SendChunk = (url: string, start: number, length: number) => Promise<string>
 
+async function runPool(total: number, limit: number, work: (index: number) => Promise<void>): Promise<void> {
+  if (total <= 0) return
+  const workers = Math.max(1, Math.min(Math.floor(limit) || 1, total))
+  let next = 0
+  let failed: Error | undefined = undefined
+  const runner = async (): Promise<void> => {
+    while (!failed) {
+      const current = next++
+      if (current >= total) return
+      try {
+        await work(current)
+      } catch (e) {
+        if (!failed) failed = e instanceof Error ? e : new Error(String(e))
+        return
+      }
+    }
+  }
+  const tasks: Promise<void>[] = []
+  for (let i = 0; i < workers; i++) tasks.push(runner())
+  await Promise.all(tasks)
+  if (failed) throw failed
+}
+
 // Match packages/api-client/src/upload.ts. Never reserve a whole video or all of
-// its signed URLs, and always complete in ascending order even for unordered responses.
-export async function uploadParts(ticket: Ticket, size: number, sign: SignBatch, put: SendChunk): Promise<CompletedPart[]> {
+// its signed URLs, and always complete in ascending order even for concurrent or unordered responses.
+export async function uploadParts(ticket: Ticket, size: number, sign: SignBatch, put: SendChunk,
+  concurrency: number = 1): Promise<CompletedPart[]> {
   const partSize = ticket.partSize || 8 * 1024 * 1024
   if (partSize > 20 * 1024 * 1024 || partSize < 5 * 1024 * 1024) throw new Error('媒体分片大小无效')
   const total = Math.ceil(size / partSize)
@@ -18,14 +42,21 @@ export async function uploadParts(ticket: Ticket, size: number, sign: SignBatch,
     const batch: PartRequest = { partNumbers: [] }
     for (let n = first; n <= total && n < first + 10; n++) batch.partNumbers.push(n)
     const response = await sign(batch)
+    const ordered: SignedPart[] = []
     for (const n of batch.partNumbers) {
       const part = response.urls.find((entry: SignedPart) => entry.partNumber === n)
       if (!part) throw new Error('缺少分片地址，请重试')
-      const offset = (n - 1) * partSize
+      ordered.push(part)
+    }
+    const completedBatch: CompletedPart[] = new Array<CompletedPart>(ordered.length)
+    await runPool(ordered.length, concurrency, async (index: number): Promise<void> => {
+      const part = ordered[index]
+      const offset = (part.partNumber - 1) * partSize
       const etag = await put(part.url, offset, Math.min(partSize, size - offset))
       if (!etag) throw new Error('未收到分片校验标记，请稍后重试')
-      result.push({ partNumber: n, etag: etag })
-    }
+      completedBatch[index] = { partNumber: part.partNumber, etag: etag }
+    })
+    for (const item of completedBatch) result.push(item)
   }
   return result
 }
@@ -41,30 +72,33 @@ type Transfer<T> = (item: T, order: number, progress: (bytes: number) => void) =
 // Editing prepends the kept IDs. A failed attempt must not mutate these or
 // reuse an unconfirmed attachment when the user tries again.
 export async function uploadQueue<T extends TransferFile>(items: T[], kept: string[], send: Transfer<T>,
-  update: (slots: Slots, percent: number) => void): Promise<string[]> {
-  const ids = kept.slice()
-  if (!items.length) return ids
+  update: (slots: Slots, percent: number) => void, concurrency: number = 1): Promise<string[]> {
+  if (!items.length) return kept.slice()
   const total = items.reduce((sum: number, item: T) => sum + item.size, 0)
-  let completed = 0
+  const uploaded: string[] = new Array<string>(items.length)
+  const loadedBytes: number[] = new Array<number>(items.length).fill(0)
   let slots: Slots = {}
   for (const item of items) slots[item.uri] = 0
   update(slots, 0)
-  for (const item of items) {
+  await runPool(items.length, concurrency, async (index: number): Promise<void> => {
+    const item = items[index]
     const progress = (loaded: number): void => {
       const bytes = Math.min(item.size, Math.max(0, loaded))
+      loadedBytes[index] = bytes
       const percent = uploadPercent(bytes, item.size)
       if (slots[item.uri] === percent) return
       const next: Slots = {}
       for (const other of items) next[other.uri] = slots[other.uri]
       next[item.uri] = percent
       slots = next
-      update(next, uploadPercent(completed + bytes, total))
+      let sum = 0
+      for (const part of loadedBytes) sum += part
+      update(next, uploadPercent(sum, total))
     }
-    ids.push(await send(item, ids.length, progress))
+    uploaded[index] = await send(item, kept.length + index, progress)
     progress(item.size)
-    completed += item.size
-  }
-  return ids
+  })
+  return kept.concat(uploaded)
 }
 
 // RN retains the optional poster after a rejected create. Its generated JPEG

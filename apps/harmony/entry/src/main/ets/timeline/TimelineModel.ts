@@ -474,3 +474,67 @@ export function audioLength(playerMs: number, declaredSeconds: number | null): n
 export function audioPosition(ms: number, lengthMs: number): number {
   return Math.max(0, Math.min(Math.round(ms), lengthMs - 1))
 }
+
+export interface MediaWallItem {
+  momentId: string
+  media: MediaItem
+  happenedAt: string
+}
+
+export interface MediaWallMonth {
+  key: string
+  label: string
+  items: MediaWallItem[]
+}
+
+export function groupMediaWall(moments: Moment[]): MediaWallMonth[] {
+  const byMonth = new Map<string, MediaWallMonth>()
+  for (const moment of moments) {
+    const mediaList = visuals(moment)
+    if (!mediaList.length) continue
+    const local = wallTime(moment)
+    const key = local.length >= 7 ? local.slice(0, 7) : 'unknown'
+    const label = key === 'unknown' ? '未知日期' : Number(key.slice(0, 4)) + '年' + Number(key.slice(5, 7)) + '月'
+    let group = byMonth.get(key)
+    if (!group) {
+      group = { key: key, label: label, items: [] }
+      byMonth.set(key, group)
+    }
+    for (const item of mediaList) {
+      group.items.push({ momentId: moment.id, media: item, happenedAt: local })
+    }
+  }
+  return Array.from(byMonth.values()).sort((a: MediaWallMonth, b: MediaWallMonth) => b.key.localeCompare(a.key))
+}
+
+export interface GeoBounds {
+  swLat: number
+  swLng: number
+  neLat: number
+  neLng: number
+}
+
+export interface GeoPoint {
+  lat: number
+  lng: number
+}
+
+export function mapBoundsOf(points: GeoPoint[]): GeoBounds | undefined {
+  if (points.length < 2) return undefined
+  let swLat = points[0].lat
+  let neLat = points[0].lat
+  let swLng = points[0].lng
+  let neLng = points[0].lng
+  for (const p of points) {
+    if (p.lat < swLat) swLat = p.lat
+    if (p.lat > neLat) neLat = p.lat
+    if (p.lng < swLng) swLng = p.lng
+    if (p.lng > neLng) neLng = p.lng
+  }
+  if (neLat - swLat < 0.0005 && neLng - swLng < 0.0005) return undefined
+  return { swLat: swLat, swLng: swLng, neLat: neLat, neLng: neLng }
+}
+
+export function sanitizeCachedMoments(items: Moment[], limit: number = 40): Moment[] {
+  return items.slice(0, Math.max(1, limit))
+}

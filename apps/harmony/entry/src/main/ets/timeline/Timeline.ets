@@ -7,6 +7,7 @@ import {
   retainContent, compactPane, headerCompose
 } from './TimelineModel'
 import { Feedback, MomentCard, resolveCards, TimelineIcon } from './Cards'
+import { readCachedChains, readCachedMoments, writeCachedChains, writeCachedMoments } from './FeedCache'
 import { ChainMark, MemberMark, swatch } from '../chains/Identity'
 import { fallbackColor, Member } from '../chains/ChainModel'
 import { AggregatePane } from './Views'
@@ -139,6 +140,7 @@ struct Timeline {
   @State views: ViewDef[] = []
   @State view: string = 'timeline'
   private rows: MomentSource = new MomentSource()
+  private chainNames: Map<string, string> = new Map()
   @State rowCount: number = 0
   @State tripRows: Moment[] = []
   @State compact: boolean = false
@@ -178,8 +180,35 @@ struct Timeline {
 
   aboutToAppear(): void {
     this.criteria.chainId = this.routeId
-    if (this.mode === 'feed' && this.sharedChains.length) this.acceptChains(this.sharedChains.slice())
+    if (this.mode === 'feed') {
+      if (this.sharedChains.length) this.acceptChains(this.sharedChains.slice())
+      else if (api.userId) {
+        const cachedChains = readCachedChains(api.userId)
+        if (cachedChains.length) this.acceptChains(cachedChains)
+      }
+    }
+    this.hydrateCache()
     this.reload()
+  }
+
+  private cacheKey(): string {
+    if (this.mode === 'feed' && !this.criteria.chainId && !this.criteria.tagId &&
+      !this.criteria.place && !this.person && !this.criteria.published) return 'feed'
+    if (this.mode === 'chain' && this.routeId && !this.criteria.tagId &&
+      !this.criteria.place && !this.person) return 'chain-' + this.routeId
+    return ''
+  }
+
+  private hydrateCache(): void {
+    const key = this.cacheKey()
+    if (!key || !api.userId) return
+    const cached = readCachedMoments(api.userId, key)
+    if (!cached.length) return
+    this.rows.replace(cached)
+    this.rows.resetView()
+    this.loadedScope = this.mode + ':' + this.criteria.chainId
+    this.syncRows()
+    this.loading = false
   }
 
   aboutToDisappear(): void {
@@ -191,13 +220,13 @@ struct Timeline {
 
   private syncRows(): void {
     this.rowCount = this.rows.items.length
-    if (this.view === 'trips') this.tripRows = this.rows.items.slice()
+    if (this.view === 'trips' || this.view === 'media-wall') this.tripRows = this.rows.items.slice()
   }
 
   private changeView(key: string): void {
     if (key === this.view) return
     this.view = key
-    this.tripRows = key === 'trips' ? this.rows.items.slice() : []
+    this.tripRows = key === 'trips' || key === 'media-wall' ? this.rows.items.slice() : []
     this.scroller.scrollToIndex(0)
   }
 
@@ -262,6 +291,8 @@ struct Timeline {
     const removed = !this.allowedChains || this.chains.some((c: Chain) => !allowed.has(c.id))
     this.allowedChains = allowed
     this.chains = chains
+    this.chainNames = new Map<string, string>()
+    for (const c of chains) this.chainNames.set(c.id, c.name)
     this.memoryLabel = this.memories.label(this.today, allowed)
     if (this.criteria.chainId && !this.allowedChains.has(this.criteria.chainId)) {
       this.clearChainFilter()
@@ -341,11 +372,14 @@ struct Timeline {
         if (gen !== this.metaGen) return
         this.failedCover = ''
         this.chain = detail
-        this.views = (detail.templateManifest?.views ?? []).filter((v: ViewDef) => tabKey(v) !== 'timeline')
+        const mediaWallTab: ViewDef = { label: '媒体墙', type: 'media-wall' }
+        const templateViews = (detail.templateManifest?.views ?? []).filter((v: ViewDef) => tabKey(v) !== 'timeline')
+        this.views = [mediaWallTab].concat(templateViews)
       } else if (this.mode === 'feed') {
         const all = await api.get<Chain[]>('/api/chains')
         if (gen !== this.metaGen || version !== this.chainVersion) return
         this.acceptChains(all)
+        if (api.userId) writeCachedChains(api.userId, all)
       }
     } catch (err) {
       if (gen === this.metaGen && version === this.chainVersion) {
@@ -420,6 +454,8 @@ struct Timeline {
         this.rows.resetView()
         this.loadedScope = scope
         this.displayedQuery = this.query
+        const key = this.cacheKey()
+        if (key && api.userId) writeCachedMoments(api.userId, key, available)
       }
       this.syncRows()
       this.cursor = page.nextCursor ?? ''
@@ -766,7 +802,7 @@ struct Timeline {
       LazyForEach(this.rows, (m: Moment) => {
         ListItem() {
           MomentCard({ post: m, chain: this.chain, filterable: true,
-            originName: this.chains.find((c: Chain) => c.id === m.chainId)?.name ?? '',
+            originName: this.chainNames.get(m.chainId) ?? '',
             personAction: (person: Named) => {
               this.person = this.person?.id === person.id ? undefined : person
               this.restart()
@@ -782,7 +818,7 @@ struct Timeline {
         AggregatePane({ view: this.view, chain: this.chain!, posts: this.tripRows, hasMore: !!this.cursor })
       }
     }
-    if (this.view === 'timeline' || this.view === 'trips') {
+    if (this.view === 'timeline' || this.view === 'trips' || this.view === 'media-wall') {
       ListItem() {
         Column() {
           if (this.loading || this.loadingMore) {
@@ -824,8 +860,9 @@ struct Timeline {
               this.results()
             }
           }.width('100%').height('100%').padding({ left: this.inset, right: this.inset })
+            .cachedCount(4)
             .sticky(StickyStyle.Header).contentEndOffset(this.writeInHeader || !this.canWrite() ? 20 : 92).onReachEnd(() => {
-              if (this.view === 'timeline' && !this.error) this.loadPage(true)
+              if ((this.view === 'timeline' || this.view === 'media-wall') && !this.error) this.loadPage(true)
             })
         }.onRefreshing(() => this.reload()).width('100%').height('100%')
         if (this.canWrite() && !this.writeInHeader) {

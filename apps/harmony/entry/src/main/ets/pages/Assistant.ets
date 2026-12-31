@@ -28,30 +28,71 @@ export struct Assistant {
   @State unavailable: boolean = false
   @State loading: boolean = false
   @State phase: string = ''
+  @State streamingId: string = ''
+  @State streamingContent: string = ''
+  @State streamingMoments: Reference[] = []
   private scroller: Scroller = new Scroller()
   private turn?: Turn
   private generation: number = 0
   private serial: number = 0
+  private scrollTimer: number = -1
+  private flushTimer: number = -1
+  private bufferedText: string = ''
+  private bufferedMoments: Reference[] = []
+  private autoFollow: boolean = true
 
   aboutToAppear(): void { this.reopen() }
 
   private reopen(): void {
     this.history = false
-    if (this.messages.length) this.bottom()
+    this.autoFollow = true
+    if (this.messages.length || this.streamingId) this.bottom(true)
     // A turn continues while the sheet is hidden. Do not invalidate its callbacks.
     if (!this.busy) this.load()
   }
 
   aboutToDisappear(): void {
     this.generation++
+    clearTimeout(this.scrollTimer)
+    clearTimeout(this.flushTimer)
     this.turn?.cancel()
   }
 
-  private bottom(): void {
+  private bottom(force: boolean = false): void {
+    if (!force && !this.autoFollow) return
     const gen = this.generation
-    setTimeout(() => {
-      if (this.generation === gen && !this.history) this.scroller.scrollEdge(Edge.Bottom)
-    },25)
+    clearTimeout(this.scrollTimer)
+    this.scrollTimer = setTimeout(() => {
+      if (this.generation === gen && !this.history && (force || this.autoFollow)) {
+        this.scroller.scrollEdge(Edge.Bottom)
+      }
+    }, 30)
+  }
+
+  private flushStream(): void {
+    clearTimeout(this.flushTimer)
+    this.flushTimer = -1
+    if (!this.streamingId) return
+    if (this.streamingContent !== this.bufferedText) this.streamingContent = this.bufferedText
+    if (this.streamingMoments.length !== this.bufferedMoments.length) {
+      this.streamingMoments = this.bufferedMoments.slice()
+    }
+    this.bottom()
+  }
+
+  private scheduleStreamFlush(): void {
+    if (this.flushTimer !== -1) return
+    this.flushTimer = setTimeout(() => { this.flushStream() }, 50)
+  }
+
+  private clearStream(): void {
+    clearTimeout(this.flushTimer)
+    this.flushTimer = -1
+    this.streamingId = ''
+    this.streamingContent = ''
+    this.streamingMoments = []
+    this.bufferedText = ''
+    this.bufferedMoments = []
   }
 
   private fail(e: Error): void {
@@ -131,16 +172,19 @@ export struct Assistant {
     } else if (frame.event === 'error') {
       this.problem = '助手暂时没有回答，请稍后重试'
     } else {
-      const last = this.messages[this.messages.length - 1]
-      if (!last) return
       if (d.thread) this.threads = [d.thread].concat(this.threads.filter((t: Thread) => t.id !== d.thread?.id))
-      const refs = last.moments.slice()
       for (const m of d.moments || []) {
-        if (!refs.some((r: Reference) => r.id === m.id)) refs.push(m)
+        if (!this.bufferedMoments.some((r: Reference) => r.id === m.id)) this.bufferedMoments.push(m)
       }
-      const current: Message = d.message || { id: last.id, role: 'assistant', content: last.content + (d.text || ''), moments: refs }
-      this.messages = this.messages.slice(0,-1).concat(current)
-      this.bottom()
+      if (d.message) {
+        this.bufferedText = d.message.content
+        if (d.message.moments?.length) this.bufferedMoments = d.message.moments.slice()
+        this.flushStream()
+      } else {
+        if (d.text) this.bufferedText += d.text
+        if (d.moments?.length) this.flushStream()
+        else this.scheduleStreamFlush()
+      }
     }
   }
 
@@ -152,6 +196,7 @@ export struct Assistant {
     const gen = ++this.generation
     this.busy = true
     this.history = false
+    this.autoFollow = true
     this.phase = '正在想…'
     this.draft = input.remaining
     this.loading = false
@@ -160,6 +205,7 @@ export struct Assistant {
     this.turn = job
     const before = this.messages
     let answered = false
+    let finalMessage: Message | undefined = undefined
     try {
       if (!this.selected) {
         const empty: Record<string,string> = {}
@@ -172,12 +218,17 @@ export struct Assistant {
       if (this.extra) request.context = { momentId: this.extra }
       else if (this.routeId) request.context = { chainId: this.routeId }
       const question: Message = { id: 'user' + ++this.serial,role: 'user',content: text,moments: [] }
-      const answer: Message = { id: 'assistant' + ++this.serial,role: 'assistant',content: '',moments: [] }
-      this.messages = before.concat(question,answer)
-      this.bottom()
+      this.messages = before.concat(question)
+      this.streamingId = 'assistant' + ++this.serial
+      this.streamingContent = ''
+      this.streamingMoments = []
+      this.bufferedText = ''
+      this.bufferedMoments = []
+      this.bottom(true)
       await job.run(this.selected,request,(frame: Frame) => {
         if (gen !== this.generation || job.stopped) return
         if (frame.event === 'token' || frame.event === 'done' || frame.event === 'moments') answered = true
+        if (frame.data.message) finalMessage = frame.data.message
         this.applyFrame(frame)
       })
       if (gen === this.generation && !job.stopped) this.unavailable = false
@@ -185,10 +236,20 @@ export struct Assistant {
       if (!job.stopped && gen === this.generation) this.fail(e as Error)
     } finally {
       if (gen === this.generation) {
+        this.flushStream()
         if (!answered) {
           this.messages = before
           if (restore && !this.draft) this.draft = text
+        } else if (this.bufferedText || this.bufferedMoments.length || finalMessage) {
+          const committed: Message = finalMessage || {
+            id: this.streamingId || ('assistant' + ++this.serial),
+            role: 'assistant',
+            content: this.bufferedText,
+            moments: this.bufferedMoments.slice()
+          }
+          this.messages = this.messages.concat(committed)
         }
+        this.clearStream()
         this.busy = false
         this.phase = ''
         this.turn = undefined
@@ -298,10 +359,20 @@ export struct Assistant {
             }
             ForEach(this.messages,(message: Message) => {
               if (message.content || message.moments.length) { this.bubble(message) }
-            })
+            },(message: Message) => message.id)
+            if (this.streamingId && (this.streamingContent || this.streamingMoments.length)) {
+              this.bubble({ id: this.streamingId, role: 'assistant', content: this.streamingContent, moments: this.streamingMoments })
+            }
             if (this.phase) { Text(this.phase).fontSize(14).fontColor(C.muted) }
           }.width('100%').constraintSize({maxWidth: 620}).padding(16)
         }.width('100%').align(Alignment.Top).layoutWeight(1)
+          .onScrollFrameBegin((offset: number) => {
+            if (offset < -4) this.autoFollow = false
+            return { offsetRemain: offset }
+          })
+          .onScrollEdge((edge: Edge) => {
+            if (edge === Edge.Bottom) this.autoFollow = true
+          })
         Row({space: 8}) {
           TextArea({text: this.draft,placeholder: this.unavailable ? '助手还没接上' : '问问家里的事'}).layoutWeight(1).fontColor(C.ink)
             .backgroundColor(C.surface).placeholderColor(C.muted).maxLength(2000).maxLines(5)

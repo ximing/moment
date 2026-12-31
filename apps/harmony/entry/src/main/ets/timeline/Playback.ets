@@ -1,6 +1,6 @@
 import { fileIo } from '@kit.CoreFileKit'
 import { media } from '@kit.MediaKit'
-import { exportPicture, ExportTarget } from './Export'
+import { exportMedia, exportPicture, ExportTarget } from './Export'
 import { C, toast } from '../core/Core'
 import { MediaItem, audioLength, audioPosition, preview } from './TimelineModel'
 
@@ -170,6 +170,7 @@ export struct Recording {
 export struct Movie {
   @Prop item: MediaItem
   @State failed: boolean = false
+  @State exporting: boolean = false
   @StorageProp('topPage') @Watch('pause') topPage: string = 'feed'
   @StorageProp('foreground') @Watch('pause') foreground: boolean = true
   private controller: VideoController = new VideoController()
@@ -178,17 +179,47 @@ export struct Movie {
     if (!this.failed) this.controller.pause()
   }
 
+  private async save(target: ExportTarget): Promise<void> {
+    if (this.exporting || !this.item.url.startsWith('http')) return
+    this.exporting = true
+    try {
+      if (await exportMedia(this.item, target) && target !== 'share') {
+        toast(target === 'album' ? '视频已保存到相册' : '视频已保存到文件')
+      }
+    } catch {
+      toast(target === 'share' ? '视频分享失败，请刷新后重试' : '视频保存失败，请刷新后重试')
+    } finally {
+      this.exporting = false
+    }
+  }
+
   build() {
-    Column() {
+    Column({ space: 6 }) {
       if (this.failed) {
         Text('视频加载失败，点此重试').fontColor(C.danger).padding(16).onClick(() => this.failed = false)
       } else {
         Video({ src: this.item.url, previewUri: preview(this.item), controller: this.controller })
           .width('100%').aspectRatio(1.5).objectFit(ImageFit.Contain).controls(true)
+          .borderRadius(16).clip(true)
           .onStart(() => { AppStorage.set('activeAudio', 0) })
           .onError(() => { this.failed = true })
+        if (this.item.url.startsWith('http')) {
+          Row({ space: 12 }) {
+            Blank()
+            if (this.exporting) {
+              Text('正在下载视频…').fontSize(13).fontColor(C.muted).height(36)
+            } else {
+              Text('存相册').fontSize(13).fontColor(C.tag).height(36).padding({ left: 6, right: 6 })
+                .accessibilityText('保存视频到相册').onClick(() => this.save('album'))
+              Text('存文件').fontSize(13).fontColor(C.tag).height(36).padding({ left: 6, right: 6 })
+                .accessibilityText('保存视频到文件').onClick(() => this.save('file'))
+              Text('分享').fontSize(13).fontColor(C.accent).height(36).padding({ left: 6, right: 6 })
+                .accessibilityText('分享视频').onClick(() => this.save('share'))
+            }
+          }.width('100%').padding({ right: 4 })
+        }
       }
-    }.width('100%').borderRadius(16).clip(true)
+    }.width('100%')
   }
 }
 
