@@ -1,8 +1,8 @@
 import { LengthMetrics } from '@kit.ArkUI'
 import { C, errorText, toast } from '../core/Core'
 import { iconFile, iconLabel } from '../core/Icons'
-import { Field, fieldLabel, fieldsFor, Kind, Manifest, Milestone, Payload, setValue } from './Draft'
-import { locate } from './Capture'
+import { Coords, Field, fieldLabel, fieldsFor, Kind, Manifest, Milestone, Payload, setValue } from './Draft'
+import { locate, pickMapPlace, supportsMapPicker } from './Capture'
 
 interface Unit { value: number; unit: string }
 interface Geo { lat: number; lng: number; place_name?: string }
@@ -49,6 +49,7 @@ export struct TemplateForm {
   changeKind: (kind: string) => void = () => {}
   changeData: (data: Payload) => void = () => {}
   @State locating: string = ''
+  @State pickingMap: string = ''
   private request: number = 0
 
   aboutToDisappear(): void {
@@ -58,6 +59,7 @@ export struct TemplateForm {
   private cancelLocation(): void {
     this.request++
     this.locating = ''
+    this.pickingMap = ''
   }
 
   private set(key: string, value?: Object): void {
@@ -84,7 +86,7 @@ export struct TemplateForm {
   }
 
   private async pick(key: string): Promise<void> {
-    if (this.locating) return
+    if (this.locating || this.pickingMap) return
     const request = ++this.request
     this.locating = key
     try {
@@ -100,11 +102,37 @@ export struct TemplateForm {
     }
   }
 
+  private async pickFromMap(key: string): Promise<void> {
+    if (this.locating || this.pickingMap) return
+    const request = ++this.request
+    this.pickingMap = key
+    try {
+      const current = this.data[key] as Geo | undefined
+      const initial: Coords | undefined = current ? { lat: current.lat, lng: current.lng } : undefined
+      const picked = await pickMapPlace(initial)
+      if (this.request !== request || !picked) return
+      const latest = this.data[key] as Geo | undefined
+      const next: Geo = {
+        lat: picked.coords.lat,
+        lng: picked.coords.lng,
+        place_name: picked.name || latest?.place_name
+      }
+      this.set(key, next)
+    } catch (e) {
+      if (this.request === request) toast(errorText(e as Error))
+    } finally {
+      if (this.request === request) this.pickingMap = ''
+    }
+  }
+
   @Builder
   geo(field: Field) {
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-      FormChip({ label: this.locating ? '正在定位…' : this.data[field.key] ? '重新定位' : '获取定位',
+      FormChip({ label: this.locating === field.key ? '正在定位…' : this.data[field.key] ? '重新定位' : '获取定位',
         tap: () => { this.pick(field.key) } })
+      if (supportsMapPicker()) {
+        FormChip({ label: '地图选点', tap: () => { this.pickFromMap(field.key) } })
+      }
       if (this.data[field.key]) {
         FormChip({ label: '去掉位置', tap: () => { this.cancelLocation(); this.set(field.key) } })
       }
@@ -115,7 +143,9 @@ export struct TemplateForm {
         .fontSize(15).fontColor(C.ink).placeholderColor(C.muted).backgroundColor(C.quiet).borderRadius(10).height(44)
         .onChange((text: string) => {
           const current = this.data[field.key] as Geo
-          const point: Geo = { lat: current.lat, lng: current.lng, place_name: text || undefined }
+          const nextName = text || undefined
+          if ((current?.place_name ?? undefined) === nextName) return
+          const point: Geo = { lat: current.lat, lng: current.lng, place_name: nextName }
           this.set(field.key, point)
         })
     }

@@ -1,5 +1,5 @@
 import { callbackPrefix } from '../core/LoginAttempt'
-import { UIAbility, Want, AbilityConstant, wantConstant } from '@kit.AbilityKit'
+import { UIAbility, Want, AbilityConstant, wantConstant, Configuration } from '@kit.AbilityKit'
 import { push } from '../push/Push'
 import { receiveCompose, exportCompose } from '../compose/Bridge'
 import { widgetLinkFromWant } from '../widget/Today'
@@ -39,6 +39,33 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('keyboard',height > 0)
   }
 
+  // The page background is app.color.bg. The system status bar does not follow it on its own.
+  private async paintStatusBar(): Promise<void> {
+    const main = this.main
+    if (!main) return
+    try {
+      const colors = this.context.resourceManager
+      const bg = colors.getColorByNameSync('bg')
+      const ink = colors.getColorByNameSync('ink')
+      await main.setWindowSystemBarProperties({
+        statusBarColor: this.argb(bg),
+        statusBarContentColor: this.argb(ink),
+        isStatusBarLightIcon: this.dim(bg)
+      })
+    } catch {}
+  }
+
+  private argb(value: number): string {
+    return '#' + (value >>> 0).toString(16).padStart(8,'0')
+  }
+
+  private dim(value: number): boolean {
+    const red = (value >>> 16) & 0xff
+    const green = (value >>> 8) & 0xff
+    const blue = value & 0xff
+    return red * 299 + green * 587 + blue * 114 < 128000
+  }
+
   private readonly measure = (): void => {
     let gap = new Crease()
     try {
@@ -74,6 +101,7 @@ export default class EntryAbility extends UIAbility {
       this.main = stage.getMainWindowSync()
       await this.main.setWindowLayoutFullScreen(false)
     } catch {}
+    await this.paintStatusBar()
     try { this.main?.on('keyboardHeightChange',this.keyboard) } catch {}
     try { await stage.loadContent('pages/Index') } catch {
       console.error('Moment could not load the main page')
@@ -86,6 +114,10 @@ export default class EntryAbility extends UIAbility {
       try { display.on('foldStatusChange',this.measure) } catch {}
       try { this.main?.on('windowRectChange',this.measure) } catch {}
     } catch {}
+  }
+
+  onConfigurationUpdate(config: Configuration): void {
+    if (config.colorMode !== undefined) this.paintStatusBar()
   }
 
   onWindowStageDestroy(): void {

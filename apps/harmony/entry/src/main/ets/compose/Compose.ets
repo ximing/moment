@@ -4,7 +4,7 @@ import { Page } from '../core/Model'
 import { RequestError } from '../core/Session'
 import { PosterUpload, Slots, uploadQueue } from './Multipart'
 import { Attachments } from './Attachments'
-import { Asset, locate, photo, video } from './Capture'
+import { Asset, locate, photo, pickMapPlace, supportsMapPicker, video } from './Capture'
 import { ComposeLifecycle, takeLaunch } from './Bridge'
 import { descriptor, discardStaged, hasDraft, persistAsset, readDraft, removeDraft, reopen, writeDraft } from './Local'
 import { asLocal, Chain, ChainDetail, ChainDraft, Coords, Draft, Manifest, MediaRow, Member, Original,
@@ -55,6 +55,7 @@ export struct ComposePage {
   private alive: boolean = false
   private finished: boolean = false
   private prompting: boolean = false
+  @State private pickingMap: boolean = false
   private optionsVersion: number = 0
   private session: number = 0
   private guard: (retaining?: boolean) => boolean = (retaining?: boolean) => this.intercept(retaining)
@@ -492,6 +493,20 @@ export struct ComposePage {
     }
   }
 
+  private async mapPlace(): Promise<void> {
+    if (this.pickingMap) return
+    this.pickingMap = true
+    try {
+      const changed = await this.draft.pickPlace(() => pickMapPlace(this.draft.coords),
+        (point: Coords) => this.address(point))
+      if (changed && this.active()) this.mark()
+    } catch (e) {
+      if (this.alive) toast(errorText(e as Error))
+    } finally {
+      this.pickingMap = false
+    }
+  }
+
   private mediaChanged(items: ExifInfo[], added: number = 0): void {
     this.mark()
     if (added || !items.length) this.draft.mediaTouched = true
@@ -789,16 +804,27 @@ export struct ComposePage {
 
   @Builder
   place() {
-    Row({ space: 10 }) {
+    Row({ space: 8 }) {
       SymbolGlyph($r('sys.symbol.local')).fontSize(19).fontColor([C.subtle])
       TextInput({ text: this.draft.placeName, placeholder: '添加地点' }).layoutWeight(1).height(44)
         .padding(0).borderRadius(0).backgroundColor(Color.Transparent)
         .fontColor(C.ink).fontSize(15).placeholderColor(C.muted).maxLength(255)
-        .onChange((text: string) => { this.mark(); this.draft.setPlaceName(text) })
-      Button(this.draft.positionBusy ? '定位中…' : '定位', { type: ButtonType.Normal })
+        .onChange((text: string) => {
+          if (text === this.draft.placeName) return
+          this.mark()
+          this.draft.setPlaceName(text)
+        })
+      if (supportsMapPicker()) {
+        Button('选点', { type: ButtonType.Normal })
+          .fontColor(C.accent).height(44).constraintSize({ minWidth: 44 }).fontSize(14)
+          .padding({ left: 6, right: 6 }).backgroundColor(Color.Transparent).borderRadius(8)
+          .accessibilityText('在地图上选择地点')
+          .onClick(() => { if (!this.pickingMap) this.mapPlace() })
+      }
+      Button(this.draft.positionBusy && !this.pickingMap ? '定位中…' : '定位', { type: ButtonType.Normal })
         .fontColor(C.accent).height(44).constraintSize({ minWidth: 44 }).fontSize(14)
-        .padding(0).backgroundColor(Color.Transparent).borderRadius(8)
-        .onClick(() => { if (!this.draft.positionBusy) this.devicePlace(true) })
+        .padding({ left: 6, right: 6 }).backgroundColor(Color.Transparent).borderRadius(8)
+        .onClick(() => { if (!this.draft.positionBusy && !this.pickingMap) this.devicePlace(true) })
     }.width('100%').constraintSize({ minHeight: 50 })
     if (this.draft.coords) {
       Row({ space: 8 }) {

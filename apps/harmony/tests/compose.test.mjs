@@ -3,7 +3,7 @@ import { resolveMedia, preview } from '../entry/src/main/ets/timeline/TimelineMo
 import { uploadParts, uploadQueue, PosterUpload, uploadPercent } from '../entry/src/main/ets/compose/Multipart.ts'
 import assert from 'node:assert/strict'
 import { chainChoices, matchesPerson, recordingItem, settleRecording, Draft, asWall, asLocal, coordinate,
-  exifWall, setValue, fieldsFor } from '../entry/src/main/ets/compose/Draft.ts'
+  exifWall, setValue, fieldsFor, pickedPlaceName, needsGcj02Inverse, invertCoordinate } from '../entry/src/main/ets/compose/Draft.ts'
 
 const choices = [
   { id: 'a', template: 'baby' },
@@ -340,4 +340,69 @@ test('editing a gallery prefers its derived row and never downloads video solely
   assert.deepEqual(seen, ['/api/media/photo?variant=derived', '/api/media/cover'])
   assert.equal(preview(rows[0]), 'https://media.test/api/media/photo?variant=derived')
   assert.equal(preview(rows[1]), 'https://media.test/api/media/cover')
+})
+
+test('map picker normalizes POI names, detects GCJ02 regions, and inverts coordinates accurately', () => {
+  assert.equal(pickedPlaceName('朝阳公园', '北京市朝阳区朝阳公园南路1号'), '朝阳公园')
+  assert.equal(pickedPlaceName('标记点', '北京市朝阳区朝阳公园南路1号'), '北京市朝阳区朝阳公园南路1号')
+  assert.equal(pickedPlaceName('  ', '  '), '')
+  assert.equal(pickedPlaceName('a'.repeat(300), '').length, 255)
+
+  assert.equal(needsGcj02Inverse({ lat: 39.9, lng: 116.4 }, 'CN'), true)
+  assert.equal(needsGcj02Inverse({ lat: 22.3, lng: 114.2 }, 'HK'), true)
+  assert.equal(needsGcj02Inverse({ lat: 25.0, lng: 121.5 }, 'TW'), false)
+  assert.equal(needsGcj02Inverse({ lat: 35.68, lng: 139.76 }, 'JP'), false)
+  assert.equal(needsGcj02Inverse({ lat: 39.9, lng: 116.4 }), true)
+  assert.equal(needsGcj02Inverse({ lat: 25.03, lng: 121.56 }), false)
+  assert.equal(needsGcj02Inverse({ lat: 37.77, lng: -122.42 }), false)
+
+  const forward = ({ lat, lng }) => ({
+    lat: lat + 0.0014 + 0.0002 * Math.sin(lng * Math.PI / 180),
+    lng: lng + 0.0062 + 0.0003 * Math.cos(lat * Math.PI / 180)
+  })
+  const wgs = { lat: 39.91804, lng: 116.39705 }
+  const recovered = invertCoordinate(forward(wgs), forward)
+  assert.ok(Math.abs(recovered.lat - wgs.lat) < 1e-8)
+  assert.ok(Math.abs(recovered.lng - wgs.lng) < 1e-8)
+
+  const overseas = { lat: 35.6812, lng: 139.7671 }
+  assert.deepEqual(invertCoordinate(overseas, p => p), overseas)
+})
+
+test('map-picked locations replace previous places, survive EXIF, and leave drafts untouched on cancel', async () => {
+  const draft = new Draft()
+  draft.chainId = 'a'
+  draft.setPlaceName('旧地点')
+  draft.coords = { lat: 31.23, lng: 121.47 }
+
+  assert.equal(await draft.pickPlace(async () => undefined), false)
+  assert.equal(draft.placeName, '旧地点')
+  assert.deepEqual(draft.coords, { lat: 31.23, lng: 121.47 })
+  assert.equal(draft.positionBusy, false)
+
+  let finishAuto
+  const pendingAuto = draft.position('auto', () => new Promise(resolve => { finishAuto = resolve }), async () => '自动定位')
+  const picked = await draft.pickPlace(async () => ({ coords: { lat: 39.94, lng: 116.48 }, name: '朝阳公园' }))
+  assert.equal(picked, true)
+  assert.equal(draft.placeName, '朝阳公园')
+  assert.deepEqual(draft.coords, { lat: 39.94, lng: 116.48 })
+  assert.equal(draft.placeTouched, true)
+
+  if (finishAuto) finishAuto({ lat: 30, lng: 120 })
+  await pendingAuto
+  assert.equal(draft.placeName, '朝阳公园')
+  assert.deepEqual(draft.coords, { lat: 39.94, lng: 116.48 })
+
+  const photoApplied = await draft.position('photo', async () => ({ lat: 22.5, lng: 114.0 }), async () => '深圳')
+  assert.equal(photoApplied, false)
+  assert.equal(draft.placeName, '朝阳公园')
+
+  const blank = new Draft()
+  blank.chainId = 'a'
+  assert.equal(await blank.pickPlace(
+    async () => ({ coords: { lat: 39.9, lng: 116.4 }, name: '' }),
+    async () => '天安门'
+  ), true)
+  assert.equal(blank.placeName, '天安门')
+  assert.deepEqual(blank.coords, { lat: 39.9, lng: 116.4 })
 })

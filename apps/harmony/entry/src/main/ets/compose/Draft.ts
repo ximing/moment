@@ -7,6 +7,7 @@ export interface Tag { id: string; name: string }
 export interface Person extends Tag { userId?: string | null; source?: string }
 export interface Member { userId: string; nickname: string }
 export interface Coords { lat: number; lng: number }
+export interface PickedPlace { coords: Coords; name: string }
 export interface Place { lat?: number | null; lng?: number | null; name?: string | null }
 export type MediaRow = MediaItem
 export interface Field { key: string; label: string; type: string; options?: string[] }
@@ -102,6 +103,36 @@ export function coordinate(value: string, ref: string): number {
     degrees += n / Math.pow(60, i)
   }
   return ['S', 'W'].includes(ref.trim().toUpperCase()) ? -Math.abs(degrees) : degrees
+}
+
+export function pickedPlaceName(name?: string, address?: string): string {
+  const poi = (name ?? '').trim()
+  if (poi && poi !== '标记点') return poi.slice(0, 255)
+  const detail = (address ?? '').trim()
+  return detail ? detail.slice(0, 255) : ''
+}
+
+export function needsGcj02Inverse(point: Coords, countryCode?: string): boolean {
+  const code = (countryCode ?? '').trim().toUpperCase()
+  if (code) return code === 'CN' || code === 'HK' || code === 'MO'
+  const lat = point.lat
+  const lng = point.lng
+  if (lat < 0.8293 || lat > 55.8271 || lng < 72.004 || lng > 137.8347) return false
+  if (lat >= 21.8 && lat <= 25.4 && lng >= 119.9 && lng <= 122.1) return false
+  return true
+}
+
+export function invertCoordinate(target: Coords, forward: (point: Coords) => Coords): Coords {
+  let guess: Coords = { lat: target.lat, lng: target.lng }
+  for (let i = 0; i < 6; i++) {
+    const mapped = forward(guess)
+    if (!Number.isFinite(mapped.lat) || !Number.isFinite(mapped.lng)) return target
+    const dLat = mapped.lat - target.lat
+    const dLng = mapped.lng - target.lng
+    guess = { lat: guess.lat - dLat, lng: guess.lng - dLng }
+    if (Math.abs(dLat) < 1e-8 && Math.abs(dLng) < 1e-8) break
+  }
+  return guess
 }
 
 export function fieldLabel(key: string): string {
@@ -536,6 +567,37 @@ export class Draft {
           if (version === this.locationVersion && name) this.placeName = name
         } catch {
           // Coordinates remain useful if reverse geocoding is unavailable.
+        }
+      }
+      return true
+    } finally {
+      if (version === this.locationVersion) this.positionBusy = false
+    }
+  }
+
+  async pickPlace(acquire: () => Promise<PickedPlace | undefined>,
+    reverse?: (coords: Coords) => Promise<string | null>): Promise<boolean> {
+    const version = ++this.locationVersion
+    this.positionBusy = true
+    try {
+      const picked = await acquire()
+      if (version !== this.locationVersion || !picked) return false
+      this.coords = picked.coords
+      this.placeTouched = true
+      const label = picked.name.trim().slice(0, 255)
+      if (label) {
+        this.placeName = label
+        this.placeSource = 'manual'
+      } else if (this.placeSource !== 'manual') {
+        this.placeSource = 'map'
+        this.placeName = ''
+        if (reverse) {
+          try {
+            const name = await reverse(picked.coords)
+            if (version === this.locationVersion && name) this.placeName = name.trim().slice(0, 255)
+          } catch {
+            // Coordinates remain useful if reverse geocoding is unavailable.
+          }
         }
       }
       return true

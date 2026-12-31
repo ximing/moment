@@ -4,6 +4,15 @@ import test from 'node:test'
 import { paper, night } from '../scripts/appearance.mjs'
 import { lake } from '../scripts/illustrations.mjs'
 
+const ability = readFileSync(new URL('../entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8')
+
+test('status bar follows the page background in both color modes', () => {
+  assert.match(ability, /getColorByNameSync\('bg'\)/)
+  assert.match(ability, /getColorByNameSync\('ink'\)/)
+  assert.match(ability, /statusBarColor: this\.argb\(bg\)/)
+  assert.match(ability, /onConfigurationUpdate/)
+})
+
 function luminance(hex) {
   const [r,g,b] = [1,3,5].map(start => parseInt(hex.slice(start,start + 2),16) / 255)
     .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)

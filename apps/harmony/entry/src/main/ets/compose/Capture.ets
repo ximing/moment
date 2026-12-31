@@ -1,13 +1,16 @@
 import { abilityAccessCtrl } from '@kit.AbilityKit'
 import { util } from '@kit.ArkTS'
+import { BusinessError } from '@kit.BasicServicesKit'
 import { camera, cameraPicker } from '@kit.CameraKit'
 import { fileIo, fileUri } from '@kit.CoreFileKit'
 import { image } from '@kit.ImageKit'
 import { geoLocationManager } from '@kit.LocationKit'
+import { map, mapCommon, sceneMap } from '@kit.MapKit'
 import { media } from '@kit.MediaKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { context } from '../core/Core'
-import { coordinate, Coords, ExifInfo, exifWall } from './Draft'
+import { coordinate, Coords, ExifInfo, exifWall, invertCoordinate, needsGcj02Inverse, PickedPlace,
+  pickedPlaceName } from './Draft'
 
 const MB = 1024 * 1024
 
@@ -186,6 +189,98 @@ export async function locate(ask: boolean): Promise<Coords> {
   } catch {
     throw new Error('未获取到位置，请检查定位服务或手动填写')
   }
+}
+
+export function supportsMapPicker(): boolean {
+  return canIUse('SystemCapability.Map.Core')
+}
+
+function wgs84ToGcj02(point: Coords): Coords {
+  const wgs84: mapCommon.LatLng = { latitude: point.lat, longitude: point.lng }
+  try {
+    const converted = map.convertCoordinateSync(mapCommon.CoordinateType.WGS84, mapCommon.CoordinateType.GCJ02, wgs84)
+    return { lat: converted.latitude, lng: converted.longitude }
+  } catch {
+    return point
+  }
+}
+
+async function toMapCoords(point: Coords): Promise<mapCommon.LatLng> {
+  const wgs84: mapCommon.LatLng = { latitude: point.lat, longitude: point.lng }
+  try {
+    const rectified = await map.rectifyCoordinate(context(), [{
+      coordinateType: mapCommon.CoordinateType.WGS84,
+      location: wgs84
+    }])
+    if (rectified.length > 0 && rectified[0].location) return rectified[0].location
+  } catch {
+    // Fall back to local coordinate conversion when routing lookup is unavailable.
+  }
+  if (!needsGcj02Inverse(point)) return wgs84
+  const converted = wgs84ToGcj02(point)
+  return { latitude: converted.lat, longitude: converted.lng }
+}
+
+async function fromMapCoords(point: mapCommon.LatLng, countryCode?: string): Promise<Coords> {
+  const raw: Coords = { lat: point.latitude, lng: point.longitude }
+  let useGcj02 = needsGcj02Inverse(raw, countryCode)
+  try {
+    const rectified = await map.rectifyCoordinate(context(), [{
+      coordinateType: mapCommon.CoordinateType.WGS84,
+      location: point
+    }])
+    if (rectified.length > 0) useGcj02 = rectified[0].coordinateType === mapCommon.CoordinateType.GCJ02
+  } catch {
+    // Keep region-based fallback.
+  }
+  return useGcj02 ? invertCoordinate(raw, wgs84ToGcj02) : raw
+}
+
+export async function pickMapPlace(initial?: Coords): Promise<PickedPlace | undefined> {
+  if (!supportsMapPicker()) throw new Error('当前设备暂不支持地图选点')
+  const ctx = context()
+  const options: sceneMap.LocationChoosingOptions = {
+    searchEnabled: true,
+    showNearbyPoi: true
+  }
+  if (initial) options.location = await toMapCoords(initial)
+  return await new Promise<PickedPlace | undefined>((resolve, reject) => {
+    let settled = false
+    options.cancelCallback = () => {
+      if (settled) return
+      settled = true
+      resolve(undefined)
+    }
+    sceneMap.chooseLocation(ctx, options).then((result: sceneMap.LocationChoosingResult) => {
+      if (settled) return
+      settled = true
+      if (!result || !result.location) {
+        resolve(undefined)
+        return
+      }
+      const countryCode = result.addressComponent?.countryCode
+      fromMapCoords(result.location, countryCode).then((coords: Coords) => {
+        resolve({ coords: coords, name: pickedPlaceName(result.name, result.address) })
+      }).catch(() => {
+        resolve({ coords: { lat: result.location.latitude, lng: result.location.longitude },
+          name: pickedPlaceName(result.name, result.address) })
+      })
+    }).catch((err: BusinessError) => {
+      if (settled) return
+      settled = true
+      const code = typeof err?.code === 'number' ? err.code : 0
+      const msg = typeof err?.message === 'string' ? err.message : ''
+      if (/cancel/i.test(msg)) {
+        resolve(undefined)
+        return
+      }
+      if (code === 801) reject(new Error('当前设备暂不支持地图选点'))
+      else if (code === 1002600002) reject(new Error('无法连接地图服务，请检查网络'))
+      else if (code === 1002600003 || code === 1002600004) {
+        reject(new Error('地图服务未开通或签名未生效，可先使用定位或手填'))
+      } else reject(new Error('无法打开地图选点，请改用定位或手动填写'))
+    })
+  })
 }
 
 export class VoiceRecorder {
