@@ -29,7 +29,11 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('oidc.return', want.uri)
       return
     }
-    if (receiveCompose(want, launch.launchReason === AbilityConstant.LaunchReason.CONTINUATION)) return
+    if (receiveCompose(
+      want,
+      launch.launchReason === AbilityConstant.LaunchReason.CONTINUATION,
+      launch.launchReasonMessage === 'ReasonMessage_SystemShare'
+    )) return
     if (push.capture(want)) return
     const link = widgetLinkFromWant(want.parameters as Record<string, Object> | undefined) || want.uri
     if (link && deepLink(link)) AppStorage.setOrCreate('incoming',link)

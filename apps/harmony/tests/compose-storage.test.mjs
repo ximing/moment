@@ -46,16 +46,24 @@ function harness(t) {
   const notifications = []
   const Nav = { stack: [], open(page, id, extra) { this.stack.push({ page, id, extra }) } }
   let accepted = true
+  let confirmCalls = 0
   const bridge = loadModule('Bridge', {
-    ...imports, ...local, Nav, confirmAction: async () => accepted, errorText: e => e.message,
+    ...imports, ...local, Nav,
+    confirmAction: async () => { confirmCalls++; return accepted },
+    errorText: e => e.message,
     toast: title => notifications.push(title),
     systemShare: { getSharedData: async want => ({ getRecords: () => want.records }) },
     uniformTypeDescriptor: {
-      getTypeDescriptor: type => ({ belongsTo: expected => type === expected }),
-      UniformDataType: { PLAIN_TEXT: 'text', IMAGE: 'image', VIDEO: 'video' }
+      getTypeDescriptor: type => (type === 'unknown.vendor' ? null : { belongsTo: expected => type === expected }),
+      UniformDataType: { PLAIN_TEXT: 'text', TEXT: 'general.text', HYPERLINK: 'general.hyperlink', IMAGE: 'image', VIDEO: 'video' }
     }
   })
-  return { api, dir, store, fresh, local, bridge, Nav, notifications, fileIo, decline: () => { accepted = false } }
+  return {
+    api, dir, store, fresh, local, bridge, Nav, notifications, fileIo,
+    decline: () => { accepted = false },
+    accept: () => { accepted = true },
+    confirmCount: () => confirmCalls
+  }
 }
 
 function snapshot(owner, files = []) {
@@ -138,29 +146,61 @@ test('only trusted continuation can restore metadata, and only for the signed-in
   assert.equal(bridge.takeLaunch(), undefined)
 })
 
-test('sharing requires consent, defers during an edit and cannot deliver private URIs or stale shares', async t => {
-  const { api, Nav, bridge, decline } = harness(t)
+test('sharing opens compose directly when no draft exists, prompts before replacing an existing draft, and rejects private or stale shares', async t => {
+  const { api, Nav, bridge, local, decline, accept, confirmCount } = harness(t)
   const action = 'ohos.want.action.sendData'
-  const records = [{ utd: 'image', uri: 'file://media/Photo/123/photo.jpg' }]
+  const records = [
+    { utd: 'image', uri: 'file://media/Photo/123/photo.jpg' },
+    { utd: 'video', uri: 'file://media/Photo/124/clip.mp4' }
+  ]
   assert.ok(bridge.receiveCompose({ action, records }))
+  assert.equal(bridge.isDirectSharePending(), true)
   Nav.guard = () => true
   assert.equal(await bridge.deliverCompose(), false)
   Nav.guard = undefined
   assert.ok(await bridge.deliverCompose())
-  assert.deepEqual(bridge.takeLaunch().share.uris, [records[0].uri])
+  assert.equal(confirmCount(), 0)
+  const first = bridge.takeLaunch()
+  assert.equal(first.share.type, 'media')
+  assert.deepEqual(first.share.uris, [records[0].uri, records[1].uri])
+  assert.equal(Nav.stack.at(-1).page, 'compose')
+
+  // When ComposePage is already open, live share delivers directly to ComposeLifecycle.receiveShare.
+  let liveReceived = null
+  bridge.ComposeLifecycle.receiveShare = async sel => { liveReceived = sel; return true }
+  assert.ok(bridge.receiveCompose({ action: '', records: [{ utd: 'unknown.vendor', uri: 'file://media/Photo/125/pic.heic' }] }, false, true))
+  assert.ok(await bridge.deliverCompose())
+  assert.deepEqual(liveReceived.media, [{ kind: 'image', uri: 'file://media/Photo/125/pic.heic' }])
+  bridge.ComposeLifecycle.receiveShare = undefined
   Nav.stack = []
+
+  // Reject private path.
   bridge.receiveCompose({ action, records: [{ utd: 'image', uri: 'file:///data/private' }] })
   assert.ok(await bridge.deliverCompose())
   assert.equal(bridge.takeLaunch(), undefined)
+
+  // Reject cross-account share.
   bridge.receiveCompose({ action, records })
   api.userId = 'bob'
   assert.ok(await bridge.deliverCompose())
   assert.equal(bridge.takeLaunch(), undefined)
+
+  // Existing local draft requires user confirmation before replacing.
+  api.userId = 'alice'
+  local.writeDraft(snapshot('alice'), true)
   decline()
   bridge.receiveCompose({ action, records })
   assert.ok(await bridge.deliverCompose())
+  assert.equal(confirmCount(), 1)
   assert.equal(bridge.takeLaunch(), undefined)
   assert.deepEqual(Nav.stack, [])
+
+  accept()
+  bridge.receiveCompose({ action, records })
+  assert.ok(await bridge.deliverCompose())
+  assert.equal(confirmCount(), 2)
+  assert.equal(bridge.takeLaunch().share.uris.length, 2)
+  assert.equal(Nav.stack.at(-1).page, 'compose')
 })
 
 test('do not claim an editor was saved when an unavailable file service silently drops a rename', t => {

@@ -216,7 +216,7 @@ export struct Login {
       Text(this.registering ? '注册时刻' : '欢迎回来').fontSize(23).fontWeight(FontWeight.Bold)
         .fontColor(C.ink).width('100%').margin({bottom: 4})
       if (this.composeRequest || this.incoming) {
-        Text(this.composeRequest ? '登录后确认导入，内容不会自动发布' : '登录后继续打开链接')
+        Text(this.composeRequest ? '登录后将自动打开新建页面，内容不会自动发布' : '登录后继续打开链接')
           .fontSize(13).fontColor(C.accent).width('100%')
       }
       if (this.pending) {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Draft, decodeDraft, exportDraft, importSelection, firstExif } from '../entry/src/main/ets/compose/Draft.ts'
+import { Draft, decodeDraft, describeImport, exportDraft, importSelection, firstExif,
+  normalizeVideoMime, shareKindFromPath, validShareUri } from '../entry/src/main/ets/compose/Draft.ts'
 import { retryTransfer } from '../entry/src/main/ets/compose/Multipart.ts'
 
 const choices = [{ id: 'a', myRole: 'owner', name: '相册', template: 'baby' },
@@ -73,18 +74,66 @@ test('continuation retains content, manual coordinates and time, but never local
   assert.deepEqual(restored.body({}, 1, false), draft.body({}, 1, false))
 })
 
-test('gallery import accepts plain text, one video or nine photos, rejects mixed and private paths', () => {
+test('gallery import accepts plain text, single video, multi-select photos/videos and mixed media, while rejecting private paths', () => {
   const photo = { kind: 'image', value: 'file://media/Photo/243/IMG_0001.jpg' }
+  const photo2 = { kind: 'image', value: 'file://media/Photo/244/IMG_0002%25A.heic' }
   const video = { kind: 'video', value: 'file://media/Photo/251/movie.mp4' }
+  const video2 = { kind: 'video', value: 'file://docs/storage/Users/currentUser/Download/clip.mov' }
+  const sandboxPhoto = { kind: 'image', value: 'file://com.huawei.hmos.photos/data/storage/el2/base/cache/share.jpg' }
   const text = { kind: 'text', value: '附言' }
-  assert.deepEqual(importSelection([text, photo]), { content: '附言', type: 'media', uris: [photo.value] })
+
+  assert.deepEqual(importSelection([text, photo]), {
+    content: '附言', type: 'media', uris: [photo.value],
+    media: [{ kind: 'image', uri: photo.value }], trimmed: 0
+  })
   assert.equal(importSelection([video]).type, 'video')
   assert.equal(importSelection([text]).type, 'text')
-  assert.throws(() => importSelection([video, photo]))
-  assert.throws(() => importSelection(Array(10).fill(photo)))
-  for (const value of ['file:///data/private/key', 'file://media/../vault', 'file://media/%2e%2E/a', 'https://remote', 'file://other/c']) {
+
+  // Multi-select mixed photo + video and multi-select videos use the media grid (up to 9 items).
+  const mixed = importSelection([photo, video, photo2, video2])
+  assert.equal(mixed.type, 'media')
+  assert.equal(mixed.trimmed, 0)
+  assert.deepEqual(mixed.media, [
+    { kind: 'image', uri: photo.value },
+    { kind: 'video', uri: video.value },
+    { kind: 'image', uri: photo2.value },
+    { kind: 'video', uri: video2.value }
+  ])
+  assert.equal(describeImport(mixed), '2 张照片和 2 个视频')
+
+  const twoVideos = importSelection([video, video2])
+  assert.equal(twoVideos.type, 'media')
+  assert.equal(describeImport(twoVideos), '2 个视频')
+
+  // More than 9 shared items keeps the first 9 and records trimmed count.
+  const overflow = importSelection(Array(11).fill(photo))
+  assert.equal(overflow.uris.length, 9)
+  assert.equal(overflow.trimmed, 2)
+
+  // External HarmonyOS app sandbox URIs are allowed; self bundle and private paths are rejected.
+  assert.equal(importSelection([sandboxPhoto]).uris[0], sandboxPhoto.value)
+  assert.equal(validShareUri('file://plus.aimo.moment/data/storage/el2/base/files/draft.json'), false)
+  for (const value of [
+    'file:///data/private/key',
+    'file://plus.aimo.moment/data/storage/el2/base/files/a.jpg',
+    'file://media/../vault',
+    'file://media/%2e%2E/a',
+    'file://media/.%2e/a',
+    'file://media/a%2fb.jpg',
+    'https://remote',
+    'file://other/c'
+  ]) {
     assert.throws(() => importSelection([{ kind: 'image', value }]))
   }
+
+  assert.equal(shareKindFromPath('file://media/Photo/1/IMG_01.HEIC?foo=1'), 'image')
+  assert.equal(shareKindFromPath('file://media/Photo/2/VID_01.MOV'), 'video')
+  assert.equal(shareKindFromPath('file://docs/report.pdf'), '')
+  assert.equal(normalizeVideoMime('video/mp4', 'file://media/a.mp4'), 'video/mp4')
+  assert.equal(normalizeVideoMime('video/hevc', 'file://media/a.mp4'), 'video/mp4')
+  assert.equal(normalizeVideoMime('video/avc', 'file://media/a.mov'), 'video/quicktime')
+  assert.equal(normalizeVideoMime('', 'file://media/a.webm'), 'video/webm')
+  assert.equal(normalizeVideoMime('video/x-msvideo', 'file://media/a.avi'), '')
 })
 
 test('EXIF from original selection survives JPEG rejection and resolves first date and point independently', () => {

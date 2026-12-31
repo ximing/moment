@@ -7,8 +7,9 @@ import { Attachments } from './Attachments'
 import { Asset, locate, photo, pickMapPlace, supportsMapPicker, video } from './Capture'
 import { ComposeLifecycle, takeLaunch } from './Bridge'
 import { descriptor, discardStaged, hasDraft, persistAsset, readDraft, removeDraft, reopen, writeDraft } from './Local'
-import { asLocal, Chain, ChainDetail, ChainDraft, Coords, Draft, Manifest, MediaRow, Member, Original,
-  chainChoices, ExifInfo, firstExif, ImportSelection, matchesPerson, Payload, Person, Snapshot, Tag } from './Draft'
+import { asLocal, Chain, ChainDetail, ChainDraft, Coords, describeImport, Draft, ImportMedia, Manifest, MediaRow,
+  Member, Original, chainChoices, ExifInfo, firstExif, ImportSelection, matchesPerson, Payload, Person, Snapshot,
+  Tag } from './Draft'
 import { FormChip, TemplateForm } from './Fields'
 import { upload } from './Upload'
 import { resolveMedia } from '../timeline/TimelineModel'
@@ -44,6 +45,7 @@ export struct ComposePage {
   @State private problem: string = ''
   @State private dictionaryError: boolean = false
   @State private busy: string = ''
+  @State private importHint: string = ''
   @State private progress: Slots = {}
   @State private refreshing: boolean = false
   @State private refreshFailed: boolean = false
@@ -70,6 +72,8 @@ export struct ComposePage {
   private saveTimer: number = -1
   private prepareExport: () => boolean = () => !this.busy && !this.recording && !this.prompting &&
     this.dirty && this.flush(true)
+  private receiveLiveShare: (selection: ImportSelection) => Promise<boolean> = (selection: ImportSelection) =>
+    this.handleLiveShare(selection)
 
   aboutToAppear(): void {
     this.alive = true
@@ -78,6 +82,7 @@ export struct ComposePage {
     this.editing = this.extra
     Nav.guard = this.guard
     ComposeLifecycle.flush = this.prepareExport
+    ComposeLifecycle.receiveShare = this.receiveLiveShare
     this.start()
   }
 
@@ -87,6 +92,7 @@ export struct ComposePage {
     clearTimeout(this.saveTimer)
     if (Nav.guard === this.guard) Nav.guard = undefined
     if (ComposeLifecycle.flush === this.prepareExport) ComposeLifecycle.flush = undefined
+    if (ComposeLifecycle.receiveShare === this.receiveLiveShare) ComposeLifecycle.receiveShare = undefined
   }
 
   private active(): boolean {
@@ -227,7 +233,7 @@ export struct ComposePage {
     for (const file of data.files) {
       const asset = reopen(this.owner, file)
       if (!asset) this.missing++
-      else if (asset.kind === 'image') this.photos = this.photos.concat(asset)
+      else if (asset.kind === 'image' || this.draft.type === 'media') this.photos = this.photos.concat(asset)
       else this.recordingOrVideo = asset
     }
     this.loading = false
@@ -237,33 +243,176 @@ export struct ComposePage {
     this.refreshChoices()
   }
 
-  private async importShare(selection: ImportSelection): Promise<void> {
-    this.busy = '正在导入…'
+  private async handleLiveShare(selection: ImportSelection): Promise<boolean> {
+    if (!this.active() || this.busy || this.recording || this.prompting || this.loading) return false
+    if (!this.editing && !this.dirty) {
+      await this.importShare(selection, false)
+      return true
+    }
+    const summary = describeImport(selection)
+    if (this.editing) {
+      this.prompting = true
+      const ok = await confirmAction('放弃当前编辑并新建？',
+        '已收到' + summary + '，将放弃对原时刻的修改并新建一条时刻。', '新建时刻')
+      this.prompting = false
+      if (this.active() && ok) {
+        this.discard()
+        await this.importShare(selection, false)
+      }
+      return true
+    }
+    const currentMedia = this.photos.length + (this.recordingOrVideo ? 1 : 0)
+    const canAppend = this.draft.type !== 'voice' && (currentMedia + selection.media.length <= 9)
+    if (canAppend) {
+      const choice = await this.choose('收到分享内容',
+        '已收到' + summary + '，追加到当前草稿还是替换？', '追加到当前', '替换草稿')
+      if (!this.active()) return true
+      if (choice === 1) await this.importShare(selection, true)
+      else if (choice === 2) await this.importShare(selection, false)
+      return true
+    }
+    this.prompting = true
+    const ok = await confirmAction('替换当前草稿？',
+      '已收到' + summary + '，将替换当前未发布的草稿。', '替换并导入')
+    this.prompting = false
+    if (this.active() && ok) await this.importShare(selection, false)
+    return true
+  }
+
+  private async importShare(selection: ImportSelection, append: boolean = false): Promise<void> {
+    const items: ImportMedia[] = selection.media.length
+      ? selection.media
+      : selection.uris.map((uri: string): ImportMedia => {
+        return { kind: selection.type === 'video' ? 'video' : 'image', uri: uri }
+      })
+    this.busy = items.length === 1 && items[0].kind === 'video' ? '正在导入视频…' : '正在导入…'
+    this.importHint = items.length > 1 ? '正在导入 1/' + items.length + '…' : this.busy
+    const staged: Asset[] = []
     const exif: ExifInfo[] = []
+    let skipped = 0
+    let lastError = ''
     try {
-      this.draft.type = selection.type
-      this.draft.content = selection.content
-      for (const uri of selection.uris) {
-        if (!this.active()) return
-        const info: ExifInfo = {}
-        const source = selection.type === 'video' ? await video(uri) : await photo(uri, true, info)
-        const item = await persistAsset(this.owner, this.session, source)
-        if (!this.active()) return
-        if (item.kind === 'video') this.recordingOrVideo = item
-        else this.photos = this.photos.concat(item)
-        exif.push(info)
+      const existingCount = append ? this.photos.length + (this.recordingOrVideo ? 1 : 0) : 0
+      const capacity = append ? Math.max(0, 9 - existingCount) : 9
+      const batch = items.slice(0, capacity)
+      const extraTrimmed = selection.trimmed + Math.max(0, items.length - batch.length)
+      for (let i = 0; i < batch.length; i++) {
+        if (!this.active()) {
+          staged.forEach((asset: Asset) => discardStaged(this.owner, asset))
+          return
+        }
+        const entry = batch[i]
+        this.busy = batch.length > 1
+          ? '导入 ' + (i + 1) + '/' + batch.length
+          : (entry.kind === 'video' ? '正在导入视频…' : '正在导入照片…')
+        this.importHint = this.busy
+        try {
+          const info: ExifInfo = {}
+          const source = entry.kind === 'video' ? await video(entry.uri) : await photo(entry.uri, true, info)
+          const persisted = await persistAsset(this.owner, this.session, source)
+          if (!this.active()) {
+            discardStaged(this.owner, persisted)
+            staged.forEach((asset: Asset) => discardStaged(this.owner, asset))
+            return
+          }
+          staged.push(persisted)
+          exif.push(info)
+        } catch (e) {
+          skipped++
+          lastError = errorText(e as Error)
+        }
+      }
+      if (!this.active()) {
+        staged.forEach((asset: Asset) => discardStaged(this.owner, asset))
+        return
+      }
+      if (batch.length > 0 && staged.length === 0) {
+        this.busy = ''
+        this.importHint = ''
+        if (!append && !selection.content) {
+          this.loading = false
+          toast(lastError || '无法导入分享的照片或视频')
+          Nav.back()
+          return
+        }
+        toast(lastError || '无法导入分享的文件')
+        if (!append) {
+          this.draft = new Draft()
+          this.selection = this.draft.chain
+          this.editing = ''
+          this.verifyOriginal = false
+          this.clearMedia()
+          this.draft.type = 'text'
+          this.draft.content = selection.content
+          this.loading = false
+          this.mediaChanged([], 0)
+          this.refreshChoices()
+        }
+        return
+      }
+      if (!append) {
+        const previousChain = this.draft.chainId
+        this.editing = ''
+        this.verifyOriginal = false
+        this.draft = new Draft()
+        this.selection = this.draft.chain
+        this.clearMedia()
+        if (previousChain && this.choices.some((c: Chain) => c.id === previousChain)) {
+          this.draft.switchChain(previousChain, this.choices)
+          this.selection = this.draft.chain
+        }
+        this.draft.content = selection.content
+        if (staged.length === 1 && staged[0].kind === 'video') {
+          this.draft.type = 'video'
+          this.recordingOrVideo = staged[0]
+        } else if (staged.length > 0) {
+          this.draft.type = 'media'
+          this.photos = staged
+        } else {
+          this.draft.type = 'text'
+        }
+      } else {
+        if (selection.content.trim()) {
+          this.draft.content = this.draft.content.trim()
+            ? (this.draft.content + '\n' + selection.content).slice(0, 5000)
+            : selection.content
+        }
+        if (staged.length > 0) {
+          if (this.draft.type === 'video' && this.recordingOrVideo) {
+            this.photos = [this.recordingOrVideo].concat(staged)
+            this.recordingOrVideo = undefined
+            this.draft.type = 'media'
+          } else if (this.draft.type === 'text' || (this.draft.type === 'video' && !this.recordingOrVideo)) {
+            if (staged.length === 1 && staged[0].kind === 'video' && this.photos.length === 0) {
+              this.draft.type = 'video'
+              this.recordingOrVideo = staged[0]
+            } else {
+              this.draft.type = 'media'
+              this.photos = this.photos.concat(staged)
+            }
+          } else {
+            this.photos = this.photos.concat(staged)
+          }
+        }
       }
       this.loading = false
       this.busy = ''
-      this.mediaChanged(exif, selection.uris.length)
+      this.importHint = ''
+      if (extraTrimmed > 0) {
+        toast('每条时刻最多 9 个照片或视频，已导入前 9 个')
+      } else if (skipped > 0) {
+        toast(skipped === 1 && lastError ? lastError : '已跳过 ' + skipped + ' 个超限或无法读取的文件')
+      }
+      this.mediaChanged(exif, staged.length)
+      if (!append && !firstExif(exif).coords) this.devicePlace(false)
       this.refreshChoices()
     } catch (e) {
       if (!this.active()) return
       this.busy = ''
-      this.photos.forEach((item: Asset) => discardStaged(this.owner, item))
-      discardStaged(this.owner, this.recordingOrVideo)
+      this.importHint = ''
+      staged.forEach((item: Asset) => discardStaged(this.owner, item))
       toast(errorText(e as Error))
-      Nav.back()
+      if (!append) Nav.back()
     }
   }
 
@@ -966,7 +1115,12 @@ export struct ComposePage {
           else this.save()
         } })
       if (this.loading) {
-        LoadingProgress().width(38).height(38).color(C.action).margin(32)
+        Column({ space: 12 }) {
+          LoadingProgress().width(38).height(38).color(C.action)
+          if (this.importHint) {
+            Text(this.importHint).fontSize(14).fontColor(C.muted)
+          }
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       } else if (this.problem || (!this.refreshing && !this.refreshFailed && !this.draft.chainId && !this.dirty)) {
         Column({ space: 16 }) {
           SymbolGlyph($r('sys.symbol.link')).fontSize(28).fontColor([C.subtle])

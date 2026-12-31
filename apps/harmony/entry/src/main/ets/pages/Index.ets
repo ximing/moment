@@ -10,7 +10,7 @@ import { Assistant } from './Assistant'
 import { push } from '../push/Push'
 import { cards } from '../widget/Widget'
 import { Chain } from '../chains/ChainModel'
-import { deliverCompose, dismissCompose, endEditing, hasDraft, openDraft } from '../compose/Bridge'
+import { deliverCompose, dismissCompose, endEditing, hasDraft, isDirectSharePending, openDraft } from '../compose/Bridge'
 
 const labels: string[] = ['时刻流','我的链','通知','我']
 const icons: Resource[] = [
@@ -53,6 +53,7 @@ struct Index {
   private widthVp: number = 360
   private heightVp: number = 0
   private timer: number = -1
+  private shareTimer: number = -1
 
   aboutToAppear(): void {
     mount(this.getUIContext())
@@ -92,6 +93,7 @@ struct Index {
   aboutToDisappear(): void {
     clearInterval(this.timer)
     clearTimeout(this.cardTimer)
+    clearTimeout(this.shareTimer)
     Nav.render = () => {}
     Nav.assistant = () => {}
     Nav.closeAssistant = () => false
@@ -108,13 +110,23 @@ struct Index {
   }
 
   private receiveCompose(): void {
-    // A share sheet may still be dismissing when onNewWant arrives. The import
-    // action stays visible until the user is ready, even across sign-in.
-    this.pendingCompose = !!this.composeRequest && this.ready && this.loggedIn
+    clearTimeout(this.shareTimer)
+    const active = !!this.composeRequest && this.ready && this.loggedIn
+    this.pendingCompose = active
+    if (!active || !isDirectSharePending()) return
+    // Directly open Compose on system share. If a confirmation dialog may be
+    // shown (existing draft or open editor), wait briefly for the share sheet
+    // to finish dismissing so the dialog is not clipped.
+    const needsDialog = hasDraft() || this.stack.some((p: Page) => p.page === 'compose')
+    if (!needsDialog) {
+      this.acceptCompose()
+    } else if (this.foreground) {
+      this.shareTimer = setTimeout(() => { this.acceptCompose() }, 180)
+    }
   }
 
-  private async acceptCompose(): Promise<void> {
-    if (Nav.guard) {
+  private async acceptCompose(manual: boolean = false): Promise<void> {
+    if (manual && !isDirectSharePending() && Nav.guard) {
       if (this.stack[this.stack.length-1].page === 'compose') Nav.back()
       else Nav.open('compose')
       return
@@ -122,6 +134,7 @@ struct Index {
     const request = this.composeRequest
     const handled = await deliverCompose()
     if (request === this.composeRequest) this.pendingCompose = !handled
+    else if (this.composeRequest) this.receiveCompose()
   }
 
   private authChanged(): void {
@@ -152,6 +165,7 @@ struct Index {
     checkUpdate(false)
     push.sync()
     if (!this.loggedIn) return
+    if (this.pendingCompose && isDirectSharePending()) this.receiveCompose()
     cards.refresh(true)
     inbox.fetch('poll').catch(() => {})
     this.timer = setInterval(() => {
@@ -202,8 +216,10 @@ struct Index {
           Text(this.stack.some((page: Page) => page.page === 'compose') ? '请先保留或放弃当前草稿' : '收到待导入的内容').fontSize(14).fontColor(C.ink).layoutWeight(1)
           Button('忽略').height(44).fontSize(14).fontColor(C.muted).backgroundColor(Color.Transparent)
             .onClick(() => dismissCompose())
-          Button(p.page === 'compose' ? '处理草稿' : this.stack.some((page: Page) => page.page === 'compose') ? '回到编辑' : '打开').height(44).fontSize(14).fontColor(C.accent).backgroundColor(C.surface)
-            .onClick(() => { this.acceptCompose() })
+          Button(p.page === 'compose' ? (isDirectSharePending() ? '导入' : '处理草稿') :
+            this.stack.some((page: Page) => page.page === 'compose') ? '回到编辑' : '打开')
+            .height(44).fontSize(14).fontColor(C.accent).backgroundColor(C.surface)
+            .onClick(() => { this.acceptCompose(true) })
         }.width('100%').padding(8).backgroundColor(C.date)
       } else if (this.pendingLink && p.key === this.stack[this.stack.length-1].key) {
         Row({space: 6}) {

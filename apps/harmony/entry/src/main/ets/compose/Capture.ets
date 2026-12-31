@@ -9,8 +9,8 @@ import { map, mapCommon, sceneMap } from '@kit.MapKit'
 import { media } from '@kit.MediaKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { context } from '../core/Core'
-import { coordinate, Coords, ExifInfo, exifWall, invertCoordinate, needsGcj02Inverse, PickedPlace,
-  pickedPlaceName } from './Draft'
+import { coordinate, Coords, ExifInfo, exifWall, invertCoordinate, needsGcj02Inverse, normalizeVideoMime,
+  PickedPlace, pickedPlaceName } from './Draft'
 
 const MB = 1024 * 1024
 
@@ -146,23 +146,25 @@ export async function video(uri: string): Promise<Asset> {
     const info = await reader.fetchMetadata()
     const duration = Number(info.duration) / 1000
     if (!(duration > 0 && duration <= 300)) throw new Error('请选择不超过 5 分钟的视频')
-    const mime = info.mimeType || 'video/mp4'
-    if (!['video/mp4', 'video/quicktime', 'video/webm'].includes(mime)) throw new Error('请选择 MP4、MOV 或 WebM 视频')
+    const mime = normalizeVideoMime(info.mimeType, uri)
+    if (!mime) throw new Error('请选择 MP4、MOV 或 WebM 视频')
     const result: Asset = { kind: 'video', path: uri, uri: uri, mime: mime, size: size,
       seconds: Math.max(1, Math.round(duration)) }
     try {
       const width = Number(info.videoWidth)
       const height = Number(info.videoHeight)
-      const ratio = Math.min(1, 1280 / Math.max(width, height))
-      frame = await reader.fetchFrameByTime(0, media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST_SYNC,
-        { width: Math.round(width * ratio), height: Math.round(height * ratio) })
-      result.poster = await jpeg(frame)
+      if (width > 0 && height > 0) {
+        const ratio = Math.min(1, 1280 / Math.max(width, height))
+        frame = await reader.fetchFrameByTime(0, media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST_SYNC,
+          { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)) })
+        result.poster = await jpeg(frame)
+      }
     } catch {
       // Some codecs cannot provide a poster. Publishing the original still works.
     }
     return result
   } catch (e) {
-    if (e instanceof Error && e.message.startsWith('视频')) throw e
+    if (e instanceof Error && (e.message.startsWith('视频') || e.message.startsWith('请选择'))) throw e
     throw new Error('请选择可读取且不超过 5 分钟的 MP4、MOV 或 WebM 视频')
   } finally {
     await frame?.release().catch(() => {})

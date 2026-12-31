@@ -166,22 +166,29 @@ export struct Attachments {
   }
 
   @Builder
-  tile(uri: string, id: string, videoItem: boolean) {
+  tile(uri: string, id: string, videoItem: boolean, assetUri: string = '', seconds: number = 0) {
     Stack({ alignContent: Alignment.TopEnd }) {
       if (uri) {
         Image(uri).width('100%').height('100%').objectFit(ImageFit.Cover)
       } else {
-        Text(videoItem ? '原视频' : '原图片').fontSize(13).fontColor(C.muted)
+        Text(videoItem ? '视频' : '原图片').fontSize(13).fontColor(C.muted)
           .width('100%').height('100%').textAlign(TextAlign.Center)
       }
       if (videoItem) {
-        SymbolGlyph($r('sys.symbol.video')).fontSize(16).fontColor([C.ink]).padding(4).backgroundColor(C.surface).borderRadius(6).margin(6).align(Alignment.BottomStart)
+        Column() {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.video')).fontSize(14).fontColor([Color.White])
+            if (seconds > 0) {
+              Text(clock(seconds)).fontSize(11).fontColor(Color.White)
+            }
+          }.padding({ left: 6, right: 6, top: 3, bottom: 3 }).backgroundColor('#80000000').borderRadius(6)
+        }.width('100%').height('100%').padding(5).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.End)
       }
-      if (!id && this.progress[uri] !== undefined) {
+      if (!id && this.progress[assetUri || uri] !== undefined) {
         Stack() {
-          Progress({ type: ProgressType.Ring, value: this.progress[uri], total: 100 })
+          Progress({ type: ProgressType.Ring, value: this.progress[assetUri || uri], total: 100 })
             .width(44).height(44).color(C.action).backgroundColor(C.line)
-          Text(this.progress[uri] + '%').fontSize(11).fontColor(C.ink)
+          Text(this.progress[assetUri || uri] + '%').fontSize(11).fontColor(C.ink)
         }.width(48).height(48).backgroundColor(C.surface).borderRadius(24).align(Alignment.Center)
       } else if (!this.processing) {
         Button({ type: ButtonType.Circle }) {
@@ -193,8 +200,9 @@ export struct Attachments {
           if (id) {
             this.onRemove(id)
           } else {
-            removeAsset(this.photos.find((p: Asset) => p.uri === uri))
-            this.photos = this.photos.filter((p: Asset) => p.uri !== uri)
+            const target = assetUri || uri
+            removeAsset(this.photos.find((p: Asset) => p.uri === target))
+            this.photos = this.photos.filter((p: Asset) => p.uri !== target)
             this.onChange([], 0)
           }
         })
@@ -339,10 +347,10 @@ export struct Attachments {
       } else if (this.photos.length || this.kept.some((m: MediaRow) => !m.mime.startsWith('audio/'))) {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           ForEach(this.kept.filter((m: MediaRow) => !m.mime.startsWith('audio/')), (row: MediaRow) => {
-            this.tile(preview(row), row.id, row.mime.startsWith('video/'))
+            this.tile(preview(row), row.id, row.mime.startsWith('video/'), '', row.duration || 0)
           }, (row: MediaRow) => row.id)
           ForEach(this.photos, (item: Asset) => {
-            this.tile(item.uri, '', false)
+            this.tile(item.kind === 'video' ? (item.poster?.uri || '') : item.uri, '', item.kind === 'video', item.uri, item.seconds || 0)
           }, (item: Asset) => item.uri)
         }.width('100%')
       }

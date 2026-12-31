@@ -3,13 +3,19 @@ import { uniformTypeDescriptor } from '@kit.ArkData'
 import { systemShare } from '@kit.ShareKit'
 import { api, confirmAction, errorText, Nav, toast } from '../core/Core'
 import { Page } from '../core/Model'
-import { decodeDraft, exportDraft, ImportItem, importSelection, ImportSelection, Snapshot } from './Draft'
+import { decodeDraft, describeImport, exportDraft, ImportItem, importSelection, ImportSelection, shareKindFromPath, Snapshot } from './Draft'
 import { hasDraft, readDraft, removeDraft } from './Local'
 
 export { hasDraft }
 
 const KEY = 'moment.editor.v1'
-interface Incoming { want: Want; continuation: boolean; owner: string }
+interface PreparedShare { selection?: ImportSelection; error?: Error }
+interface Incoming {
+  want: Want
+  continuation: boolean
+  owner: string
+  prepared?: Promise<PreparedShare>
+}
 export interface Launch { owner: string; resume?: Snapshot; share?: ImportSelection; remote?: boolean }
 
 let pending: Incoming | undefined = undefined
@@ -19,15 +25,123 @@ let version = 0
 
 export class ComposeLifecycle {
   static flush?: () => boolean
+  static receiveShare?: (selection: ImportSelection) => Promise<boolean>
 }
 
-export function receiveCompose(want: Want, continuing: boolean = false): boolean {
+function isShareWant(want: Want, systemShareLaunch: boolean): boolean {
+  return systemShareLaunch || want.action === 'ohos.want.action.sendData' ||
+    want.action === 'ohos.want.action.sendMultipleData'
+}
+
+export function isDirectSharePending(): boolean {
+  return !!pending && !pending.continuation
+}
+
+function classifyRecord(record: systemShare.SharedRecord): ImportItem | undefined {
+  const utdId = (record.utd || '').trim()
+  let desc: uniformTypeDescriptor.TypeDescriptor | null = null
+  if (utdId) {
+    try { desc = uniformTypeDescriptor.getTypeDescriptor(utdId) } catch {}
+  }
+  const plainText = uniformTypeDescriptor.UniformDataType.PLAIN_TEXT
+  const textType = uniformTypeDescriptor.UniformDataType.TEXT
+  const hyperlink = uniformTypeDescriptor.UniformDataType.HYPERLINK
+  const imageType = uniformTypeDescriptor.UniformDataType.IMAGE
+  const videoType = uniformTypeDescriptor.UniformDataType.VIDEO
+
+  if (utdId === imageType || (!!desc && desc.belongsTo(imageType))) {
+    return { kind: 'image', value: record.uri || '' }
+  }
+  if (utdId === videoType || (!!desc && desc.belongsTo(videoType))) {
+    return { kind: 'video', value: record.uri || '' }
+  }
+  if (utdId === plainText || (!!textType && utdId === textType) || (!!hyperlink && utdId === hyperlink) ||
+    (!!desc && (desc.belongsTo(plainText) || (!!textType && desc.belongsTo(textType))))) {
+    const text = (record.content || '').trim()
+    if (text) return { kind: 'text', value: record.content || '' }
+    if (record.uri && /^https?:\/\//i.test(record.uri)) return { kind: 'text', value: record.uri }
+    return { kind: 'text', value: '' }
+  }
+  const uri = (record.uri || '').trim()
+  if (uri) {
+    const label = (record.label || '').toUpperCase()
+    const inferred = label === 'IMAGE' ? 'image' : label === 'VIDEO' ? 'video' :
+      shareKindFromPath(uri) || shareKindFromPath(record.title || '')
+    if (inferred === 'image' || inferred === 'video') return { kind: inferred, value: uri }
+  }
+  if ((record.content || '').trim()) {
+    return { kind: 'text', value: record.content || '' }
+  }
+  return undefined
+}
+
+function fallbackItems(want: Want): ImportItem[] {
+  const items: ImportItem[] = []
+  const stream = want.parameters?.['ability.params.stream']
+  const uris: string[] = []
+  if (Array.isArray(stream)) {
+    for (const entry of stream as Object[]) {
+      if (typeof entry === 'string' && entry.trim()) uris.push(entry.trim())
+    }
+  } else if (typeof stream === 'string' && stream.trim()) {
+    uris.push(stream.trim())
+  }
+  if (!uris.length && typeof want.uri === 'string' && want.uri.trim()) {
+    uris.push(want.uri.trim())
+  }
+  for (const uri of uris) {
+    const kind = shareKindFromPath(uri)
+    if (kind === 'image' || kind === 'video') items.push({ kind: kind, value: uri })
+  }
+  const extraText = want.parameters?.['ohos.extra.param.key.content']
+  if (typeof extraText === 'string' && extraText.trim()) {
+    items.push({ kind: 'text', value: extraText })
+  }
+  return items
+}
+
+async function gallery(want: Want): Promise<ImportSelection> {
+  let records: systemShare.SharedRecord[] = []
+  let shareReadError = false
+  try {
+    records = (await systemShare.getSharedData(want)).getRecords()
+  } catch {
+    shareReadError = true
+  }
+  const items: ImportItem[] = []
+  for (const record of records) {
+    const classified = classifyRecord(record)
+    if (!classified) throw new Error('不支持此分享格式')
+    items.push(classified)
+  }
+  if (!items.length) {
+    const extra = fallbackItems(want)
+    if (extra.length) return importSelection(extra)
+    if (shareReadError) throw new Error('无法读取分享内容，请重新分享')
+  }
+  return importSelection(items)
+}
+
+function prepareShare(want: Want): Promise<PreparedShare> {
+  return gallery(want).then((selection: ImportSelection): PreparedShare => {
+    return { selection: selection }
+  }).catch((e: Object): PreparedShare => {
+    return { error: e instanceof Error ? e : new Error('无法读取分享内容，请重新分享') }
+  })
+}
+
+export function receiveCompose(want: Want, continuing: boolean = false, systemShareLaunch: boolean = false): boolean {
   if (continuing) {
     if (typeof want.parameters?.[KEY] !== 'string') return false
-  } else if (want.action !== 'ohos.want.action.sendData') {
+  } else if (!isShareWant(want, systemShareLaunch)) {
     return false
   }
-  pending = { want: want, continuation: continuing, owner: api.userId }
+  pending = {
+    want: want,
+    continuation: continuing,
+    owner: api.userId,
+    prepared: continuing ? undefined : prepareShare(want)
+  }
   AppStorage.setOrCreate('composeIncoming', ++version)
   return true
 }
@@ -81,39 +195,14 @@ export function openDraft(): void {
   }
 }
 
-async function gallery(want: Want): Promise<ImportSelection> {
-  let records: systemShare.SharedRecord[] = []
-  try {
-    records = (await systemShare.getSharedData(want)).getRecords()
-  } catch {
-    throw new Error('无法读取分享内容，请重新分享')
-  }
-  const items: ImportItem[] = []
-  for (const record of records) {
-    try {
-      const utd = uniformTypeDescriptor.getTypeDescriptor(record.utd)
-      if (record.utd === uniformTypeDescriptor.UniformDataType.PLAIN_TEXT ||
-        utd.belongsTo(uniformTypeDescriptor.UniformDataType.PLAIN_TEXT)) {
-        items.push({ kind: 'text', value: record.content || '' })
-      } else if (record.utd === uniformTypeDescriptor.UniformDataType.IMAGE ||
-        utd.belongsTo(uniformTypeDescriptor.UniformDataType.IMAGE)) {
-        items.push({ kind: 'image', value: record.uri || '' })
-      } else if (record.utd === uniformTypeDescriptor.UniformDataType.VIDEO ||
-        utd.belongsTo(uniformTypeDescriptor.UniformDataType.VIDEO)) {
-        items.push({ kind: 'video', value: record.uri || '' })
-      }
-    } catch {
-      throw new Error('不支持此分享格式')
-    }
-  }
-  return importSelection(items)
-}
-
 export async function deliverCompose(): Promise<boolean> {
   const incoming = pending
   if (!incoming) return true
   const owner = api.userId
-  if (!owner || delivering || Nav.guard || Nav.stack.some((p: Page) => p.page === 'compose')) return false
+  const composeOpen = Nav.stack.some((p: Page) => p.page === 'compose')
+  if (!owner || delivering) return false
+  if (incoming.continuation && (Nav.guard || composeOpen)) return false
+  if (!incoming.continuation && !composeOpen && Nav.guard) return false
   const epoch = api.epoch
   delivering = true
   try {
@@ -123,14 +212,43 @@ export async function deliverCompose(): Promise<boolean> {
       const raw = incoming.want.parameters?.[KEY] as string
       entry.resume = decodeDraft(raw, owner, true)
       entry.remote = true
-    } else {
-      entry.share = await gallery(incoming.want)
+      if (incoming !== pending || epoch !== api.epoch || Nav.guard) return false
+      const replace = hasDraft() ? '将替换当前账号保存在本机的草稿。' : ''
+      const attachments = entry.resume?.missing ? '原设备的本地附件需要重新选择。' : ''
+      const confirmed = await confirmAction('继续在这台设备编辑？', replace + attachments + '确认发布前不会发送给链成员。', '继续')
+      if (incoming !== pending || epoch !== api.epoch || Nav.guard) return false
+      dismissCompose()
+      if (confirmed) open(entry)
+      return true
     }
-    if (incoming !== pending || epoch !== api.epoch || Nav.guard) return false
-    const title = entry.remote ? '继续在这台设备编辑？' : '将分享的内容导入时刻？'
-    const replace = hasDraft() ? '将替换当前账号保存在本机的草稿。' : ''
-    const attachments = entry.resume?.missing ? '原设备的本地附件需要重新选择。' : ''
-    const confirmed = await confirmAction(title, replace + attachments + '确认发布前不会发送给链成员。', '继续')
+
+    const result = incoming.prepared ? await incoming.prepared : await prepareShare(incoming.want)
+    if (result.error) throw result.error
+    const share = result.selection
+    if (!share) throw new Error('没有可导入的内容')
+    entry.share = share
+    if (incoming !== pending || epoch !== api.epoch) return false
+
+    if (Nav.stack.some((p: Page) => p.page === 'compose')) {
+      if (!ComposeLifecycle.receiveShare) return false
+      if (Nav.stack[Nav.stack.length - 1]?.page !== 'compose') Nav.open('compose')
+      const handled = await ComposeLifecycle.receiveShare(share)
+      if (handled && incoming === pending) dismissCompose()
+      return handled
+    }
+
+    if (Nav.guard) return false
+    if (!hasDraft()) {
+      dismissCompose()
+      open(entry)
+      return true
+    }
+    const summary = describeImport(share)
+    const confirmed = await confirmAction(
+      '替换本机草稿并导入？',
+      '当前账号有一份未发布的草稿，导入' + summary + '将替换该草稿。确认发布前不会发送给链成员。',
+      '替换并导入'
+    )
     if (incoming !== pending || epoch !== api.epoch || Nav.guard) return false
     dismissCompose()
     if (confirmed) open(entry)

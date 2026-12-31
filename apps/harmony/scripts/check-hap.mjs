@@ -27,7 +27,7 @@ const actions=ability.skills.flatMap(skill=>skill.actions)
 assert.ok(actions.includes('action.ohos.push.listener') && actions.includes('plus.aimo.moment.PUSH_OPEN'))
 const shares=ability.skills.find(skill=>skill.actions.includes('ohos.want.action.sendData'))
 assert.deepEqual(Object.fromEntries(shares.uris.map(u=>[u.utd,u.maxFileSupported])), {
-  'general.image':9, 'general.video':1, 'general.plain-text':1
+  'general.image':9, 'general.video':9, 'general.plain-text':1
 })
 assert.ok(entry.extensionAbilities.some(a=>a.name==='TodayAbility' && a.type==='form'))
 const form = JSON.parse(extract('resources/base/profile/today_form.json').toString()).forms[0]

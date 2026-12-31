@@ -213,30 +213,94 @@ export function firstExif(batch: ExifInfo[]): ExifInfo {
 }
 
 export interface ImportItem { kind: string; value: string }
-export interface ImportSelection { content: string; type: string; uris: string[] }
+export interface ImportMedia { kind: 'image' | 'video'; uri: string }
+export interface ImportSelection {
+  content: string
+  type: string
+  uris: string[]
+  media: ImportMedia[]
+  trimmed: number
+}
+
+const IMAGE_EXTS: string[] = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.bmp', '.dng', '.avif']
+const VIDEO_EXTS: string[] = ['.mp4', '.mov', '.m4v', '.webm', '.3gp', '.3g2', '.mkv', '.mpeg', '.mpg']
+const UNSUPPORTED_VIDEO_EXTS: string[] = ['.avi', '.flv', '.wmv', '.mkv', '.ts', '.3gp', '.3g2', '.mpeg', '.mpg']
+
+function uriExtension(value: string): string {
+  const clean = value.split(/[?#]/)[0]
+  const slash = clean.lastIndexOf('/')
+  const name = slash >= 0 ? clean.slice(slash + 1) : clean
+  const dot = name.lastIndexOf('.')
+  return dot >= 0 ? name.slice(dot).toLowerCase() : ''
+}
+
+export function shareKindFromPath(value: string): string {
+  const ext = uriExtension(value)
+  if (!ext) return ''
+  if (IMAGE_EXTS.includes(ext)) return 'image'
+  if (VIDEO_EXTS.includes(ext)) return 'video'
+  return ''
+}
+
+export function normalizeVideoMime(rawMime?: string, uri?: string): string {
+  const mime = (rawMime || '').trim().toLowerCase()
+  if (mime === 'video/mp4' || mime === 'video/quicktime' || mime === 'video/webm') return mime
+  const ext = uri ? uriExtension(uri) : ''
+  if (ext === '.mov') return 'video/quicktime'
+  if (ext === '.webm') return 'video/webm'
+  if (ext === '.mp4' || ext === '.m4v') return 'video/mp4'
+  if (ext && UNSUPPORTED_VIDEO_EXTS.includes(ext)) return ''
+  if (!mime || ['video/avc', 'video/hevc', 'video/h264', 'video/h265', 'video/mp4v-es'].includes(mime)) {
+    return 'video/mp4'
+  }
+  return ''
+}
+
+export function validShareUri(value: string): boolean {
+  const match = /^file:\/\/([a-zA-Z0-9_.-]+)(\/[^\\\x00-\x1f]+)$/.exec(value)
+  if (!match) return false
+  if (/(?:^|\/)(?:\.|%2e){2}(?:\/|$)|%2f|%5c|%00/i.test(value)) return false
+  const authority = match[1].toLowerCase()
+  if (authority === 'media' || authority === 'docs') return true
+  // External HarmonyOS Share Kit sandbox URIs use reverse-domain bundle authorities under /data/storage/.
+  return authority !== 'plus.aimo.moment' && authority.includes('.') && match[2].startsWith('/data/storage/')
+}
+
+export function describeImport(selection: ImportSelection): string {
+  let images = 0
+  let videos = 0
+  for (const item of selection.media) {
+    if (item.kind === 'video') videos++
+    else images++
+  }
+  if (images && videos) return images + ' 张照片和 ' + videos + ' 个视频'
+  if (images) return images + ' 张照片'
+  if (videos) return videos + ' 个视频'
+  return '分享的文字'
+}
 
 export function importSelection(records: ImportItem[]): ImportSelection {
   const text: string[] = []
-  const uris: string[] = []
-  let videos = 0
+  const allMedia: ImportMedia[] = []
   for (const item of records) {
     if (item.kind === 'text') {
       if (item.value.trim()) text.push(item.value)
       continue
     }
     if (item.kind !== 'image' && item.kind !== 'video') throw new Error('不支持此分享格式')
-    // Only public media or document provider grants. A raw file:// path can
-    // point at this app's own private files when opened by the receiver.
-    if (!/^file:\/\/(media|docs)\/[^\\\x00-\x1f]+$/.test(item.value) ||
-      /(\.\.|%2e|%2f|%5c|%25)/i.test(item.value)) throw new Error('分享文件不可用，请从系统相册重新选择')
-    uris.push(item.value)
-    if (item.kind === 'video') videos++
+    // Only public media/document grants or external HarmonyOS app sandbox grants.
+    // A raw file:/// path or this app's own bundle URI must never be accepted.
+    if (!validShareUri(item.value)) throw new Error('分享文件不可用，请从系统相册重新选择')
+    allMedia.push({ kind: item.kind === 'video' ? 'video' : 'image', uri: item.value })
   }
   const content = text.join('\n')
-  if (!content && !uris.length) throw new Error('没有可导入的内容')
+  if (!content && !allMedia.length) throw new Error('没有可导入的内容')
   if (content.length > 5000) throw new Error('分享文字不能超过 5000 字')
-  if (uris.length > 9 || (videos && uris.length !== 1)) throw new Error('请分享最多 9 张照片，或单独分享 1 个视频')
-  return { type: videos ? 'video' : uris.length ? 'media' : 'text', content: content, uris: uris }
+  const media = allMedia.slice(0, 9)
+  const trimmed = Math.max(0, allMedia.length - media.length)
+  const uris = media.map((item: ImportMedia) => item.uri)
+  const type = media.length === 1 && media[0].kind === 'video' ? 'video' : media.length ? 'media' : 'text'
+  return { type: type, content: content, uris: uris, media: media, trimmed: trimmed }
 }
 
 export interface DraftFile {
